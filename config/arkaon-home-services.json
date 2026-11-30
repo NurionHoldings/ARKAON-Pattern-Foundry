@@ -30,6 +30,13 @@
       "summary": "나만의 소개 페이지를 만들고 HTML로 저장합니다."
     },
     {
+      "id": "document",
+      "title": "전자문서 작성",
+      "status": "available",
+      "href": "/services/document.html",
+      "summary": "상호와 대표자, 연락처를 입력해 A4 문서를 작성하고 HTML로 저장합니다."
+    },
+    {
       "id": "co-create",
       "title": "아르카온과 함께 작업하기",
       "status": "available",

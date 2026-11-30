@@ -1,6 +1,6 @@
 /* Navigation remains useful without JavaScript; filters enhance the complete catalog. */
 (() => {
-  const groups = ['create', 'create', 'create', 'create', 'together', 'together', 'manage', 'manage', 'manage'];
+  const groups = ['create', 'create', 'create', 'create', 'create', 'together', 'together', 'manage', 'manage', 'manage'];
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const videos = [];
   const visible = new Set();
@@ -21,6 +21,11 @@
     const preview = document.createElement('span');
     preview.className = 'service-motion';
     preview.setAttribute('aria-hidden', 'true');
+    if (slug === 'document') {
+      preview.classList.add('document-sample');
+      card.prepend(preview);
+      return;
+    }
     if (slug === 'logo-card') {
       preview.classList.add('brand-sample-gallery');
       ['orot','lumen','wave','bloom'].forEach((name, i) => {
