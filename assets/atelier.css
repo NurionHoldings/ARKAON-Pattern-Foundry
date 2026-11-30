@@ -311,6 +311,8 @@ html:not([data-custom-appearance]) .atelier-workspace:not([data-space=menu]) .pa
 .brand-sample-gallery img:first-child{opacity:1}
 @keyframes brand-sample-cycle{0%,22%{opacity:1}25%,97%{opacity:0}100%{opacity:1}}
 .atelier-home #services .service-motion.brand-sample-gallery{width:224px;max-width:80%}
+.service-motion.document-sample{display:grid;place-items:center;color:#3d3428;background:linear-gradient(#fff,#f4efe6);font-size:.72rem;letter-spacing:.16em}
+.service-motion.document-sample::before{content:"A4"}
 .atelier-studio>.brand-portfolio{grid-column:1/-1}.brand-portfolio>.brand-sample-gallery{width:min(100%,640px);margin:20px auto}.brand-portfolio h2{margin-top:0}
 @media(hover:hover){.card:hover .brand-sample-gallery img,.brand-portfolio:hover .brand-sample-gallery img{animation-play-state:paused}}
 @media(prefers-reduced-motion:reduce){.brand-sample-gallery img{animation:none;opacity:0}.brand-sample-gallery img:first-child{opacity:1}}

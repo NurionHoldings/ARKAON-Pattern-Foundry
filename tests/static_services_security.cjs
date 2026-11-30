@@ -15,6 +15,10 @@ for (const url of ['javascript:alert(1)','data:text/html,test','file:///etc/pass
 }
 assert.ok(api.personalPageHtml({linksText:'safe|https://example.com'}).includes('href="https://example.com/"'));
 assert.ok(!api.siteHtml({title:'<img src=x onerror=alert(1)>'}).includes('<img'));
+const forged=api.documentHtml({title:'<img src=x onerror=alert(1)>',body:'<script>alert(1)</script>',website:'javascript:alert(1)'});
+assert.ok(!forged.includes('<img') && !forged.includes('<script>'));
+assert.ok(forged.includes('&lt;script&gt;'));
+assert.ok(!forged.includes('href="javascript:'));
 for (const url of ['javascript:alert(1)','https://user:pass@example.com','https://example.com?token=x','http://remote.example']) {
   assert.throws(()=>api.setApiBase(url),/API_URL_INVALID/);
 }

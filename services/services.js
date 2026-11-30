@@ -149,6 +149,33 @@
     anchor.click();
   }
 
+  function documentHtml(input) {
+    const value = input || {};
+    const lines = String(value.body || '').replace(/\r\n/g, '\n').split('\n');
+    const pages = [];
+    for (let index = 0; index < Math.max(lines.length, 1); index += 26) pages.push(lines.slice(index, index + 26));
+    const sender = String(value.sender || value.legalName || value.tradeName || '').trim();
+    const identity = [
+      ['상호', value.tradeName],
+      ['사업자명', value.legalName],
+      ['대표자', value.representative],
+      ['전화', value.phone],
+      ['이메일', value.email],
+      ['홈페이지', value.website],
+      ['주소', value.address],
+    ].filter(([, text]) => String(text || '').trim());
+    const meta = identity.map(([label, text]) => `<div><span>${escapeHtml(label)}</span> ${escapeHtml(text)}</div>`).join('');
+    const articles = pages.map((chunk, index) => {
+      const body = chunk.map((line) => `<p>${escapeHtml(line) || '&nbsp;'}</p>`).join('');
+      const heading = index === 0
+        ? `<header class="head"><div class="brand">${escapeHtml(value.tradeName || value.legalName || '문서')}</div><div class="meta">${meta}</div></header><h1>${escapeHtml(value.title || '제목 없는 문서')}</h1><dl class="facts"><div><dt>문서번호</dt><dd>${escapeHtml(value.docNo || '-')}</dd></div><div><dt>작성일</dt><dd>${escapeHtml(value.date || '-')}</dd></div><div><dt>수신</dt><dd>${escapeHtml(value.recipient || '-')}</dd></div><div><dt>발신</dt><dd>${escapeHtml(sender || '-')}</dd></div></dl>`
+        : '';
+      return `<article class="page">${heading}<div class="body">${body}</div><footer><span>${escapeHtml(value.tradeName || value.legalName || '')}</span><span>${index + 1} / ${pages.length}</span></footer></article>`;
+    }).join('');
+    const toolbar = value.toolbar === false ? '' : '<button class="print" onclick="print()">인쇄 / PDF 저장</button>';
+    return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${escapeHtml(value.title || '문서')}</title><style>@page{size:A4;margin:0}body{margin:0;background:#e7e2d8;color:#1c1a17;font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif}.print{position:fixed;top:12px;right:12px;z-index:2;font:inherit;padding:8px 14px}.page{width:210mm;min-height:297mm;margin:12px auto;background:#fff;box-sizing:border-box;padding:16mm 16mm 18mm;display:flex;flex-direction:column;box-shadow:0 8px 24px #0002}.head{display:flex;justify-content:space-between;gap:16px;border-bottom:2px solid #1c1a17;padding-bottom:10px}.brand{font-size:18px;font-weight:700}.meta{font-size:11px;line-height:1.55;text-align:right}.meta span{display:inline-block;min-width:3.2em;color:#666}h1{font-size:22px;text-align:center;margin:22px 0 12px}.facts{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;font-size:13px;margin:0 0 16px}.facts div{display:flex;gap:8px}dt{color:#666;min-width:4em}dd{margin:0}.body{flex:1;font-size:13.5px;line-height:1.75}.body p{margin:0}footer{display:flex;justify-content:space-between;border-top:1px solid #ddd;padding-top:8px;font-size:11px;color:#666;margin-top:16px}@media print{body{background:#fff}.print{display:none}.page{margin:0;box-shadow:none;page-break-after:always}}</style></head><body>${toolbar}${articles}</body></html>`;
+  }
+
   window.APFHomeServices = {
     escapeHtml,
     readProjects,
@@ -158,6 +185,7 @@
     siteHtml,
     personalPageHtml,
     businessCardHtml,
+    documentHtml,
     getApiBase,
     setApiBase,
     probeApi,
