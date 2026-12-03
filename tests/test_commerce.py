@@ -25,6 +25,13 @@ from apf.commerce.index_store import (
     search_index,
     status,
 )
+from apf.commerce.payment import (
+    REQUEST_HASH,
+    aes256_decrypt,
+    aes256_encrypt,
+    dispatch_external,
+    pkt_hash,
+)
 from apf.commerce.queue import InferenceQueue
 from apf.commerce.taxonomy import compare_image_families, expand_candidates, judge_taxonomy
 from apf.commerce.type_review import input_conflict, judge_type
@@ -282,3 +289,49 @@ def test_process_image_keeps_center_color():
     assert edit["colorSampleUnchanged"] is True
     assert edit["visionModelExecuted"] is False
     assert edit["originalSha256"] != edit["processedSha256"]
+
+
+def test_hecto_checkout_stays_local_and_rejects_forged_notices(monkeypatch):
+    aes_key = "unit-test-aes-key-32-bytes!!!!!!"
+    hash_key = "unit-test-hash-key"
+    monkeypatch.setenv("HECTO_ENCRYPTION_KEY", aes_key)
+    monkeypatch.setenv("HECTO_HASH_KEY", hash_key)
+    monkeypatch.setenv("HECTO_MCHT_ID", "test-merchant")
+    monkeypatch.setenv("PAYMENT_LIVE_ENABLED", "true")
+    assert aes256_decrypt(aes256_encrypt("10000", aes_key), aes_key) == "10000"
+    body = {
+        "method": "card", "amount": 10000, "mchtId": "test-merchant", "mchtTrdNo": "TGK-TEST-1",
+        "pmtPrdtNm": "시험 상품", "mchtName": "탑건코리아", "clientRequestId": "once",
+    }
+    first = client.post("/v1/commerce/payments/checkout", headers=OURS, json=body)
+    assert first.status_code == 200, first.text
+    assert first.json()["externalCall"] is False and first.json()["moneyMoved"] is False and first.json()["status"] == "PAYMENT_READY"
+    again = client.post("/v1/commerce/payments/checkout", headers=OURS, json=body)
+    assert again.json()["duplicate"] is True and again.json()["mchtTrdNo"] == first.json()["mchtTrdNo"]
+    assert client.post("/v1/commerce/payments/checkout", headers=OURS, json={**body, "clientRequestId": "bad-merchant", "mchtId": "someone-else"}).status_code == 409
+    forged = client.post("/v1/commerce/payments/noti", headers=OURS, json={
+        "outStatCd": "0021", "trdDtm": "20261203180000", "mchtId": "test-merchant",
+        "mchtTrdNo": "TGK-TEST-1", "trdAmt": "10000", "pktHash": "0" * 64,
+    })
+    assert forged.text == "FAIL"
+    plain = {"outStatCd": "0021", "trdDt": "20261203", "trdTm": "180000", "mchtId": "test-merchant", "mchtTrdNo": "TGK-TEST-1", "trdAmt": "10000"}
+    signature = pkt_hash(("outStatCd", "trdDt", "trdTm", "mchtId", "mchtTrdNo", "trdAmt"), plain, hash_key)
+    notice = {"outStatCd": "0021", "trdDtm": "20261203180000", "mchtId": "test-merchant", "mchtTrdNo": "TGK-TEST-1", "trdAmt": "10000", "pktHash": signature}
+    assert client.post("/v1/commerce/payments/noti", headers=OURS, json=notice).text == "OK"
+    assert client.post("/v1/commerce/payments/noti", headers=OURS, json=notice).text == "OK"
+    assert client.post("/v1/commerce/payments/noti", headers=OTHER, json=notice).text == "FAIL"
+    assert client.post("/v1/commerce/payments/browser-return", headers=OURS).status_code == 409
+    partial = client.post("/v1/commerce/payments/cancel", headers=OURS, json={
+        "mchtId": "test-merchant", "mchtTrdNo": "TGK-TEST-1", "trdDt": "20261203", "trdTm": "180100", "cnclAmt": "1000",
+    })
+    assert partial.status_code == 200 and partial.json()["status"] == "PARTIALLY_REFUNDED" and partial.json()["externalCall"] is False
+    full = client.post("/v1/commerce/payments/cancel", headers=OURS, json={
+        "mchtId": "test-merchant", "mchtTrdNo": "TGK-TEST-1", "trdDt": "20261203", "trdTm": "180101", "cnclAmt": "9000",
+    })
+    assert full.json()["status"] == "REFUNDED" and full.json()["moneyMoved"] is False
+    assert pkt_hash(REQUEST_HASH, {"mchtId": "a", "method": "card", "mchtTrdNo": "b", "trdDt": "c", "trdTm": "d", "trdAmt": "1"}, "k") != pkt_hash(REQUEST_HASH, {"mchtId": "a", "method": "card", "mchtTrdNo": "b", "trdDt": "c", "trdTm": "d", "trdAmt": "2"}, "k")
+    try:
+        dispatch_external()
+        raise AssertionError("외부 호출이 열렸습니다.")
+    except RuntimeError as exc:
+        assert "보류" in str(exc)
