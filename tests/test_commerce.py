@@ -1,12 +1,15 @@
 import io
 import json
 import os
+
+os.environ.pop("ARKAON_VISION_ENABLED", None)
 from uuid import UUID
 
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from apf.api import app
+from apf.commerce.vision import rank_visual
 
 os.environ["ARKAON_COMMERCE_KEYS"] = json.dumps({
     "topgunkorea": "local-test-topgun",
@@ -51,6 +54,33 @@ def test_platform_isolation_and_request_id():
         "candidates": [{"handle": "bomber", "title": "SAMPLE BOMBER", "productType": "Bomber Jackets"}],
     })
     assert blocked.status_code == 409
+
+
+def test_unexecuted_model_is_not_analysis_completion():
+    image = Image.new("RGB", (80, 80), "white")
+    image.paste((180, 20, 20), (20, 20, 60, 60))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    analyzed = client.post(
+        "/v1/commerce/analyze",
+        content=buffer.getvalue(),
+        headers={**OURS, "Content-Type": "image/png", "X-Product-Title": "red jacket"},
+    )
+    assert analyzed.status_code == 200, analyzed.text
+    body = analyzed.json()
+    assert body["visionModelExecuted"] is False
+    assert body["analysis"]["material"] == "미확인"
+    assert body["analysis"]["origin"] == "미확인"
+    assert body["analysis"]["purchasable"] is False
+    assert body["analysis"]["licenseProof"] is False
+    ranked = rank_visual("시험용 모자", [
+        {"handle": "approved-hat", "title": "nylon cap", "productType": "Hats", "similarity": 0.2},
+        {"handle": "closer-hat", "title": "wool cap", "productType": "Hats", "similarity": 0.9},
+        {"handle": "bomber", "title": "flight bomber", "productType": "Bomber Jackets", "similarity": 0.99},
+    ], ["approved-hat"])
+    assert [item["handle"] for item in ranked["proposals"]] == ["approved-hat", "closer-hat"]
+    assert ranked["blocked"] == ["bomber"]
+    assert ranked["proposals"][0]["sameProduct"] is False
 
 
 def test_process_image_keeps_center_color():

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import os
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 
 from . import ENGINE, VERSION
 from .engine import classify_text, families, inspect_bytes, match_candidates, process_image
+from .vision import analyze_photo, cosine, embed_shape, rank_visual, vision_enabled
 
 
 class AnalyzeIn(BaseModel):
@@ -35,6 +37,7 @@ class CandidateIn(BaseModel):
     handle: str
     title: str = ""
     productType: str = ""
+    imageBase64: str | None = None
 
 
 class MatchIn(BaseModel):
@@ -42,6 +45,8 @@ class MatchIn(BaseModel):
     title: str
     candidates: list[CandidateIn] = []
     targetHandle: str | None = None
+    imageBase64: str | None = None
+    approvedHandles: list[str] = []
 
 
 class LayoutIn(BaseModel):
@@ -99,6 +104,29 @@ def envelope(ctx: dict[str, str], **payload: object) -> JSONResponse:
     return JSONResponse(body, headers={"X-Request-Id": ctx["requestId"]})
 
 
+def _visual_match(body: MatchIn) -> dict[str, object] | None:
+    if not vision_enabled() or not body.imageBase64:
+        return None
+    if not any(item.imageBase64 for item in body.candidates):
+        return None
+    try:
+        query = embed_shape(base64.b64decode(body.imageBase64))
+        prepared = []
+        for item in body.candidates:
+            payload = item.model_dump()
+            if item.imageBase64:
+                vector = embed_shape(base64.b64decode(item.imageBase64))
+                payload["similarity"] = cosine(query, vector)
+            prepared.append(payload)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="후보 이미지를 분석하지 못했습니다.") from exc
+    ranked = rank_visual(body.title, prepared, body.approvedHandles)
+    ranked["published"] = False
+    ranked["customerVisible"] = False
+    ranked["suggestedMode"] = "both" if ranked["proposals"] else "us_only"
+    return ranked
+
+
 def install_commerce(application: FastAPI) -> None:
     application.state.commerce_notes = {}
 
@@ -111,6 +139,8 @@ def install_commerce(application: FastAPI) -> None:
         try:
             if content_type.startswith("image/") or content_type == "application/octet-stream":
                 analysis = inspect_bytes(data)
+                title = request.headers.get("x-product-title", "")
+                analysis.update(analyze_photo(data, title))
             else:
                 item = AnalyzeIn.model_validate_json(data or b"{}")
                 analysis = {
@@ -121,7 +151,8 @@ def install_commerce(application: FastAPI) -> None:
                 }
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return envelope(ctx, analysis=analysis, visionModelExecuted=False)
+        executed = bool(analysis.get("visionModelExecuted"))
+        return envelope(ctx, analysis=analysis, visionModelExecuted=executed)
 
     @application.post("/v1/commerce/classify")
     def classify(
@@ -154,8 +185,11 @@ def install_commerce(application: FastAPI) -> None:
             right = families(f"{target.title} {target.productType}")
             if left and right and left.isdisjoint(right):
                 raise HTTPException(status_code=409, detail="상품 유형이 달라 대체 매칭으로 연결하지 않습니다.")
-        result = match_candidates(body.title, [item.model_dump() for item in body.candidates])
-        return envelope(ctx, **result)
+        visual = _visual_match(body)
+        if visual is None:
+            result = match_candidates(body.title, [item.model_dump() for item in body.candidates])
+            return envelope(ctx, **result, visionModelExecuted=False)
+        return envelope(ctx, **visual, visionModelExecuted=True)
 
     @application.post("/v1/commerce/layout")
     def layout(
