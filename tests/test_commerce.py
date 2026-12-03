@@ -10,6 +10,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from apf.api import app
+from apf.commerce.business import (
+    assess_import,
+    compare_profit,
+    demand_sufficiency,
+    inventory_position,
+    plan_production,
+)
 from apf.commerce.index_store import (
     cached_image,
     remember_image,
@@ -19,6 +26,7 @@ from apf.commerce.index_store import (
     status,
 )
 from apf.commerce.queue import InferenceQueue
+from apf.commerce.taxonomy import judge_taxonomy
 from apf.commerce.type_review import input_conflict, judge_type
 from apf.commerce.vision import rank_visual
 
@@ -177,6 +185,49 @@ def test_type_conflict_blocks_match_layout_and_keeps_scores_separate(tmp_path, m
     assert judged.json()["accuracy"] is None and judged.json()["applied"] is False
     blocked = client.post("/v1/commerce/layout", headers=OURS, json={"mode": "korea_first", "conflict": True})
     assert blocked.status_code == 409
+
+
+def test_taxonomy_v2_keeps_multiple_attributes_and_unknowns():
+    leather = judge_taxonomy(
+        title="leather bomber jacket",
+        description="leather bomber jacket",
+        collections=["bomber-jackets"],
+        image_families=["bomber"],
+    )
+    assert leather["status"] == "needs_review"
+    assert {item["name"] for item in leather["subtypes"]} == set() or "leather-jacket" not in {item["name"] for item in leather["subtypes"]}
+    assert "bomber" in {item["name"] for item in leather["candidates"]}
+    pants = judge_taxonomy(title="cargo pant", collections=["cargo-pants", "bottoms"], image_families=["bomber"])
+    assert pants["status"] == "needs_review" and pants["subtypes"] == []
+    assert "cargo-pants" in {item["name"] for item in pants["candidates"]}
+    mug = judge_taxonomy(title="coffee mug", collections=["coffee-mugs"], image_families=["bag"])
+    assert mug["status"] == "unclassified" and mug["accuracy"] is None and mug["appliedToRecommender"] is False
+    agreed = judge_taxonomy(title="bomber jacket", description="bomber", collections=["bomber-jackets"], image_families=["bomber"])
+    assert agreed["status"] == "confirmed" and agreed["subtypes"] == [{"group": "outerwear", "name": "bomber"}]
+
+
+def test_business_modules_do_not_invent_numbers_or_orders():
+    empty = assess_import({})
+    assert empty["status"] == "unconfirmed" and empty["autoOrder"] is False and empty["suggestion"] is None
+    blocked = plan_production({"createOrder": True, "applyLabel": True})
+    assert blocked["orderCreated"] is False and blocked["labelApplied"] is False
+    stock = inventory_position({"channel": "domestic", "purpose": "sale", "onHand": None, "reserved": None})
+    assert stock["onHand"] is None and stock["generated"] is False
+    profit = compare_profit({}, simulation=True)
+    assert profit["grossProfit"] is None and profit["actual"] is False and profit["companyRecord"] is False
+    virtual = compare_profit({
+        "importUnits": 200, "domesticUnits": 800, "importUnitCost": 120000, "domesticUnitCost": 55000,
+        "importPrice": 289000, "domesticPrice": 189000,
+    }, simulation=True)
+    assert virtual["simulation"] is True and virtual["companyRecord"] is False
+    assert virtual["savings"] == 52000000 and virtual["grossProfit"] == 141000000
+    demand = demand_sufficiency([])
+    assert demand["forecast"] is None and demand["sufficient"] is False
+    recorded = client.post("/v1/commerce/import/assess", headers=OURS, json={})
+    assert recorded.status_code == 200 and recorded.json()["autoOrder"] is False
+    assert client.post("/v1/commerce/production/plan", headers=OURS, json={"createOrder": True}).status_code == 409
+    assert client.post("/v1/commerce/demand", headers=OURS).status_code == 501
+    assert client.post("/v1/commerce/inventory", headers=OURS).status_code == 501
 
 
 def test_duplicate_inference_runs_once():
