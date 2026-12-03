@@ -167,3 +167,36 @@ def judge_taxonomy(
         "catalogChanged": False,
         "appliedToRecommender": False,
     }
+
+
+EXTRA_CANDIDATES = ("cargo-pants", "coat", "varsity", "polo", "beanie", "bucket", "backpack")
+
+
+def expand_candidates(primary_family: str | None, extra_scores: dict[str, float]) -> dict[str, object]:
+    ranked = sorted(extra_scores.items(), key=lambda item: (-float(item[1]), item[0]))
+    return {
+        "primaryFamily": primary_family,
+        "extraCandidates": [
+            {"name": name, "cosine": score, "probability": None}
+            for name, score in ranked if name in EXTRA_CANDIDATES
+        ][:4],
+        "appliedToRecommender": False,
+        "accuracy": None,
+        "sameProduct": False,
+    }
+
+
+def compare_image_families(families: list[str]) -> dict[str, object]:
+    names = [str(item) for item in families if item]
+    if len(names) < 2:
+        return {"checked": False, "agreement": "미확인", "conflict": None, "appliedToRecommender": False, "accuracy": None}
+    unique = sorted(set(names))
+    conflict = len(unique) > 1
+    return {
+        "checked": True,
+        "agreement": "불일치" if conflict else "일치",
+        "conflict": conflict,
+        "families": unique,
+        "appliedToRecommender": False,
+        "accuracy": None,
+    }
