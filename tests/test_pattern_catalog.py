@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def candidates() -> list[dict]:
     return [
-        json.loads(path.read_text())
+        json.loads(path.read_text(encoding="utf-8"))
         for path in sorted((ROOT / "knowledge/patterns/candidates").glob("*.json"))
     ]
 
