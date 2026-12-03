@@ -9,7 +9,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict
 
 from . import ENGINE, VERSION
@@ -32,6 +32,7 @@ from .index_store import (
     search_index,
     status,
 )
+from .payment import EXTERNAL_CALLS_HELD, accept_noti, open_trade, prepare_cancel
 from .taxonomy import compare_image_families
 from .type_review import input_conflict, judge_type, operator_type
 from .vision import (
@@ -90,6 +91,40 @@ class TypeReviewIn(BaseModel):
     status: str
     family: str | None = None
     note: str = ""
+
+
+class PaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    method: str
+    amount: int
+    mchtId: str
+    mchtTrdNo: str
+    pmtPrdtNm: str
+    mchtName: str
+    clientRequestId: str
+    notiUrl: str | None = None
+    nextUrl: str | None = None
+    cancUrl: str | None = None
+
+
+class NotiIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outStatCd: str
+    trdDtm: str
+    mchtId: str
+    mchtTrdNo: str
+    trdAmt: str
+    pktHash: str
+
+
+class CancelIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mchtId: str
+    mchtTrdNo: str
+    trdDt: str
+    trdTm: str
+    cnclAmt: str
+    orgTrdNo: str | None = None
 
 
 class FamiliesIn(BaseModel):
@@ -455,6 +490,51 @@ def install_commerce(application: FastAPI) -> None:
             "applied": False,
         })
         return envelope(ctx, recorded=True, applied=False, accuracy=None, humanLabeled=True)
+
+    def _books(request: Request) -> dict:
+        return request.app.state.__dict__.setdefault("payment_books", {})
+
+    @application.post("/v1/commerce/payments/checkout")
+    def payment_checkout(body: PaymentIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        if not EXTERNAL_CALLS_HELD:
+            raise HTTPException(status_code=409, detail="외부 PG 통신은 보류입니다.")
+        book = _books(request).setdefault(ctx["platformId"], {})
+        try:
+            record = open_trade(book, body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return envelope(ctx, status=record["status"], mchtTrdNo=record["mchtTrdNo"], duplicate=record["duplicate"], externalCall=False, moneyMoved=False, realSettlement=False, ledger="test")
+
+    @application.post("/v1/commerce/payments/noti")
+    def payment_noti(body: NotiIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)]) -> PlainTextResponse:
+        book = _books(request).setdefault(ctx["platformId"], {})
+        _verdict, answer = accept_noti(book, body.model_dump())
+        return PlainTextResponse(answer)
+
+    @application.post("/v1/commerce/payments/browser-return")
+    def payment_browser(ctx: Annotated[dict[str, str], Depends(context)]) -> None:
+        raise HTTPException(status_code=409, detail="브라우저 반환만으로 결제 성공을 확정하지 않습니다.")
+
+    @application.post("/v1/commerce/payments/cancel")
+    def payment_cancel(body: CancelIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        book = _books(request).setdefault(ctx["platformId"], {})
+        record = book.get(f"order:{body.mchtTrdNo}")
+        if record is None:
+            raise HTTPException(status_code=404, detail="시험 거래가 없습니다.")
+        remaining = int(record["plainAmount"]) - int(record["refunded"])
+        amount = int(body.cnclAmt)
+        if amount <= 0 or amount > remaining:
+            raise HTTPException(status_code=409, detail="취소 가능한 금액을 넘습니다.")
+        aes_key = os.environ.get("HECTO_ENCRYPTION_KEY") or ""
+        hash_key = os.environ.get("HECTO_HASH_KEY") or ""
+        if not aes_key or not hash_key:
+            raise HTTPException(status_code=409, detail="취소 요청을 만들 키가 없습니다.")
+        prepared = prepare_cancel(body.model_dump(), hash_key=hash_key, aes_key=aes_key)
+        record["refunded"] = int(record["refunded"]) + amount
+        record["status"] = "REFUNDED" if record["refunded"] == int(record["plainAmount"]) else "PARTIALLY_REFUNDED"
+        record["moneyMoved"] = False
+        record["realSettlement"] = False
+        return envelope(ctx, status=record["status"], externalCall=prepared["externalCall"], moneyMoved=False, endpoint=None)
 
     @application.post("/v1/commerce/images/agreement")
     def image_agreement(body: FamiliesIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
