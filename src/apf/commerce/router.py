@@ -32,6 +32,7 @@ from .index_store import (
     search_index,
     status,
 )
+from .taxonomy import compare_image_families
 from .type_review import input_conflict, judge_type, operator_type
 from .vision import (
     analyze_photo,
@@ -89,6 +90,11 @@ class TypeReviewIn(BaseModel):
     status: str
     family: str | None = None
     note: str = ""
+
+
+class FamiliesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    families: list[str]
 
 
 class QuantityIn(BaseModel):
@@ -449,6 +455,10 @@ def install_commerce(application: FastAPI) -> None:
             "applied": False,
         })
         return envelope(ctx, recorded=True, applied=False, accuracy=None, humanLabeled=True)
+
+    @application.post("/v1/commerce/images/agreement")
+    def image_agreement(body: FamiliesIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        return envelope(ctx, **compare_image_families(body.families), visionModelExecuted=False)
 
     @application.post("/v1/commerce/import/assess")
     def import_assess(body: QuantityIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:

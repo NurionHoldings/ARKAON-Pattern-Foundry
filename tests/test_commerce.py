@@ -26,7 +26,7 @@ from apf.commerce.index_store import (
     status,
 )
 from apf.commerce.queue import InferenceQueue
-from apf.commerce.taxonomy import judge_taxonomy
+from apf.commerce.taxonomy import compare_image_families, expand_candidates, judge_taxonomy
 from apf.commerce.type_review import input_conflict, judge_type
 from apf.commerce.vision import rank_visual
 
@@ -204,6 +204,18 @@ def test_taxonomy_v2_keeps_multiple_attributes_and_unknowns():
     assert mug["status"] == "unclassified" and mug["accuracy"] is None and mug["appliedToRecommender"] is False
     agreed = judge_taxonomy(title="bomber jacket", description="bomber", collections=["bomber-jackets"], image_families=["bomber"])
     assert agreed["status"] == "confirmed" and agreed["subtypes"] == [{"group": "outerwear", "name": "bomber"}]
+
+
+def test_extra_labels_do_not_replace_the_recommender_family():
+    expanded = expand_candidates("bomber", {"cargo-pants": 0.99, "coat": 0.2, "unknown-mug": 0.8})
+    assert expanded["primaryFamily"] == "bomber" and expanded["appliedToRecommender"] is False
+    assert expanded["extraCandidates"][0]["name"] == "cargo-pants" and expanded["extraCandidates"][0]["probability"] is None
+    assert all(item["name"] != "unknown-mug" for item in expanded["extraCandidates"])
+    conflict = compare_image_families(["bomber", "hat"])
+    assert conflict["conflict"] is True and conflict["appliedToRecommender"] is False
+    assert compare_image_families(["bomber"])["checked"] is False
+    response = client.post("/v1/commerce/images/agreement", headers=OURS, json={"families": ["bomber", "hat"]})
+    assert response.status_code == 200 and response.json()["conflict"] is True and response.json()["visionModelExecuted"] is False
 
 
 def test_business_modules_do_not_invent_numbers_or_orders():
