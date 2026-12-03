@@ -32,7 +32,7 @@ from .index_store import (
     search_index,
     status,
 )
-from .payment import EXTERNAL_CALLS_HELD, accept_noti, open_trade, prepare_cancel
+from .payment import EXTERNAL_CALLS_HELD, accept_noti, open_trade, prepare_cancel, refund_test_trade
 from .taxonomy import compare_image_families
 from .type_review import input_conflict, judge_type, operator_type
 from .vision import (
@@ -102,6 +102,7 @@ class PaymentIn(BaseModel):
     pmtPrdtNm: str
     mchtName: str
     clientRequestId: str
+    currency: str = "KRW"
     notiUrl: str | None = None
     nextUrl: str | None = None
     cancUrl: str | None = None
@@ -503,7 +504,29 @@ def install_commerce(application: FastAPI) -> None:
             record = open_trade(book, body.model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return envelope(ctx, status=record["status"], mchtTrdNo=record["mchtTrdNo"], duplicate=record["duplicate"], externalCall=False, moneyMoved=False, realSettlement=False, ledger="test")
+        request_body = record["request"] if isinstance(record.get("request"), dict) else {}
+        return envelope(
+            ctx,
+            status=record["status"],
+            mchtTrdNo=record["mchtTrdNo"],
+            duplicate=record["duplicate"],
+            externalCall=False,
+            scriptRequested=False,
+            moneyMoved=False,
+            realSettlement=False,
+            ledger="test",
+            officialCompatibilityConfirmed=False,
+            checkout={
+                "mchtTrdNo": record["mchtTrdNo"],
+                "method": record["method"],
+                "plainAmount": record["plainAmount"],
+                "currency": "KRW",
+                "trdDt": request_body.get("trdDt"),
+                "trdTm": request_body.get("trdTm"),
+                "trdAmt": request_body.get("trdAmt"),
+                "pktHash": record["pktHash"],
+            },
+        )
 
     @application.post("/v1/commerce/payments/noti")
     def payment_noti(body: NotiIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)]) -> PlainTextResponse:
@@ -521,19 +544,16 @@ def install_commerce(application: FastAPI) -> None:
         record = book.get(f"order:{body.mchtTrdNo}")
         if record is None:
             raise HTTPException(status_code=404, detail="시험 거래가 없습니다.")
-        remaining = int(record["plainAmount"]) - int(record["refunded"])
         amount = int(body.cnclAmt)
-        if amount <= 0 or amount > remaining:
-            raise HTTPException(status_code=409, detail="취소 가능한 금액을 넘습니다.")
         aes_key = os.environ.get("HECTO_ENCRYPTION_KEY") or ""
         hash_key = os.environ.get("HECTO_HASH_KEY") or ""
         if not aes_key or not hash_key:
             raise HTTPException(status_code=409, detail="취소 요청을 만들 키가 없습니다.")
+        try:
+            refund_test_trade(record, amount)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         prepared = prepare_cancel(body.model_dump(), hash_key=hash_key, aes_key=aes_key)
-        record["refunded"] = int(record["refunded"]) + amount
-        record["status"] = "REFUNDED" if record["refunded"] == int(record["plainAmount"]) else "PARTIALLY_REFUNDED"
-        record["moneyMoved"] = False
-        record["realSettlement"] = False
         return envelope(ctx, status=record["status"], externalCall=prepared["externalCall"], moneyMoved=False, endpoint=None)
 
     @application.post("/v1/commerce/images/agreement")

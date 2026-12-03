@@ -335,3 +335,24 @@ def test_hecto_checkout_stays_local_and_rejects_forged_notices(monkeypatch):
         raise AssertionError("외부 호출이 열렸습니다.")
     except RuntimeError as exc:
         assert "보류" in str(exc)
+    foreign = client.post("/v1/commerce/payments/checkout", headers=OURS, json={**body, "clientRequestId": "usd", "currency": "USD"})
+    assert foreign.status_code == 409 and "KRW" in foreign.json()["detail"]
+    from apf.commerce.payment import refund_test_trade
+
+    sample = {"plainAmount": 10000, "refunded": 0, "status": "PAYMENT_READY", "moneyMoved": True, "realSettlement": True}
+    errors = []
+
+    def hammer():
+        try:
+            refund_test_trade(sample, 3000)
+        except ValueError:
+            errors.append(1)
+
+    threads = [threading.Thread(target=hammer) for _ in range(6)]
+    for item in threads:
+        item.start()
+    for item in threads:
+        item.join()
+    assert sample["refunded"] == 9000
+    assert sample["moneyMoved"] is False and sample["realSettlement"] is False
+    assert len(errors) == 3

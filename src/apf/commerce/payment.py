@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import os
+import threading
 from datetime import UTC, datetime
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -39,6 +40,13 @@ CARD_FIELDS = {"cardNo", "cardNumber", "cvc", "cvv", "expiry", "vldDtMon", "vldD
 
 
 EXTERNAL_CALLS_HELD = True
+_BOOK_LOCK = threading.RLock()
+UNCONFIRMED = (
+    "공식 암호문 테스트 벡터를 실행하지 않아 공식 호환은 미확정입니다.",
+    "취소 요청의 encCd 필수 여부는 확인하지 못했습니다.",
+    "발급 License Key와 요청 hashKey가 같은 자격증명인지는 미확정입니다.",
+    "결제수단별 추가 필드는 공통 필수값 외에는 확정하지 않았습니다.",
+)
 
 
 def live_enabled() -> bool:
@@ -186,10 +194,30 @@ def prepare_cancel(payload: dict[str, str], *, hash_key: str, aes_key: str) -> d
     }
 
 
+def refund_test_trade(record: dict[str, object], amount: int) -> None:
+    if amount <= 0:
+        raise ValueError("취소 가능한 금액을 넘습니다.")
+    with _BOOK_LOCK:
+        remaining = int(record["plainAmount"]) - int(record["refunded"])
+        if amount > remaining:
+            raise ValueError("취소 가능한 금액을 넘습니다.")
+        record["refunded"] = int(record["refunded"]) + amount
+        record["status"] = "REFUNDED" if record["refunded"] == int(record["plainAmount"]) else "PARTIALLY_REFUNDED"
+        record["moneyMoved"] = False
+        record["realSettlement"] = False
+
+
 def open_trade(book: dict[str, dict], payload: dict[str, object]) -> dict[str, object]:
+    if str(payload.get("currency") or "KRW") != "KRW":
+        raise ValueError("시험 결제 통화는 KRW만 받습니다.")
     request_id = str(payload.get("clientRequestId") or "")
     if not request_id:
         raise ValueError("중복 방지 식별자가 없습니다.")
+    with _BOOK_LOCK:
+        return _open_trade(book, payload, request_id)
+
+
+def _open_trade(book: dict[str, dict], payload: dict[str, object], request_id: str) -> dict[str, object]:
     existing = book.get(request_id)
     if existing is not None:
         return {**existing, "duplicate": True, "created": False}
