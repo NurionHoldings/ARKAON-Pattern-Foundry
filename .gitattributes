@@ -1,3 +1,12 @@
 # SHA-256 pinned inputs must be byte-identical on every checkout.
+* text=auto eol=lf
 modules/asia_cinema/config/*.json text eol=lf
 assets/showcase/* binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
