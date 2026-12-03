@@ -128,6 +128,19 @@ def _best(root: Path, platform_id: str, image_shas: list[str], query: dict[str, 
     return best
 
 
+def read_product(root: Path, platform_id: str, product_id: str) -> dict[str, Any] | None:
+    return _read(_product_path(root, platform_id, product_id))
+
+
+def save_type_review(root: Path, platform_id: str, product_id: str, review: dict[str, Any]) -> None:
+    path = _product_path(root, platform_id, product_id)
+    current = _read(path)
+    if current is None:
+        raise KeyError(product_id)
+    current["typeReview"] = review
+    _write(path, current)
+
+
 def search_index(
     root: Path,
     platform_id: str,
@@ -136,6 +149,7 @@ def search_index(
     query: dict[str, list[float]],
     approved: list[str],
     limit: int = 4,
+    query_image_sha: str | None = None,
 ) -> dict[str, object]:
     from .engine import families
 
@@ -143,20 +157,34 @@ def search_index(
     proposals = []
     blocked = []
     untyped = []
+    same_file = []
     if not left:
         return {
             "proposals": [],
             "blocked": [],
             "untyped": [],
+            "sameFileExcluded": 0,
             "independent": True,
             "published": False,
             "customerVisible": False,
             "sameProduct": False,
+            "autoMatch": False,
             "reason": "상품 유형이 확인되지 않아 대응 상품을 제안하지 않습니다.",
         }
     for product in _products(root, platform_id):
-        other = families(f"{product.get('title', '')} {product.get('productType', '')}")
         handle = str(product.get("productId", ""))
+        images = list(product.get("images") or [])
+        if query_image_sha and query_image_sha in images:
+            same_file.append(handle)
+            continue
+        review = product.get("typeReview") if isinstance(product.get("typeReview"), dict) else None
+        if review:
+            if review.get("status") != "confirmed" or not review.get("family"):
+                untyped.append(handle)
+                continue
+            other = {str(review["family"])}
+        else:
+            other = families(f"{product.get('title', '')} {product.get('productType', '')}")
         if not other:
             untyped.append(handle)
             continue
@@ -186,10 +214,14 @@ def search_index(
         "proposals": chosen,
         "blockedCount": len(blocked),
         "untypedCount": len(untyped),
+        "sameFileExcluded": len(same_file),
         "independent": not chosen,
         "published": False,
         "customerVisible": False,
         "sameProduct": False,
+        "autoMatch": bool(chosen),
+        "autoLayout": False,
         "identityThreshold": None,
-        "reason": "같은 유형 안에서 표시 순서를 정했습니다. 점수는 같은 상품이나 라이선스 증명이 아닙니다.",
+        "scoreMeaning": "모델별 코사인입니다. 정확도나 확률이 아닙니다.",
+        "reason": "같은 유형 안에서 표시 순서를 정했습니다. 점수는 같은 상품이나 라이선스 증명이 아닙니다." if chosen else "적합한 대응 상품이 없습니다.",
     }

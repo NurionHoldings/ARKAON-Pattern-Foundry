@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import threading
 
 os.environ.pop("ARKAON_VISION_ENABLED", None)
 from uuid import UUID
@@ -13,9 +14,12 @@ from apf.commerce.index_store import (
     cached_image,
     remember_image,
     remember_product,
+    save_type_review,
     search_index,
     status,
 )
+from apf.commerce.queue import InferenceQueue
+from apf.commerce.type_review import input_conflict, judge_type
 from apf.commerce.vision import rank_visual
 
 os.environ["ARKAON_COMMERCE_KEYS"] = json.dumps({
@@ -129,6 +133,75 @@ def test_index_keeps_vectors_private_and_blocks_other_types(tmp_path, monkeypatc
     )
     assert empty["independent"] is True
     assert empty["proposals"] == []
+
+
+def test_type_conflict_blocks_match_layout_and_keeps_scores_separate(tmp_path, monkeypatch):
+    confirmed = judge_type(title="bomber jacket", collections=["bomber-jackets"], image_families=["bomber", "bomber"])
+    assert confirmed["status"] == "confirmed" and confirmed["family"] == "bomber" and confirmed["accuracy"] is None
+    pending = judge_type(title="coffee mug", image_families=["bomber"])
+    assert pending["status"] == "needs_review" and pending["family"] is None
+    assert judge_type(title="cargo pant")["status"] == "unknown"
+    conflict = input_conflict("limited edition cap", "bomber")
+    assert conflict is not None
+    assert conflict["autoMatch"] is False and conflict["autoLayout"] is False and conflict["proposals"] == []
+    assert "labelProbability" not in conflict
+    monkeypatch.setenv("ARKAON_COMMERCE_INDEX_DIR", str(tmp_path))
+    vector = {"clip": [1.0, 0.0], "fashion": [1.0, 0.0], "dino": [1.0, 0.0], "family": "bomber"}
+    remember_image(tmp_path, "topgunkorea", "c" * 64, "fp", vector)
+    remember_product(
+        tmp_path, "topgunkorea", "bomber-2", title="flight bomber", product_type="",
+        collections=["bomber-jackets"], slots=["product:bomber-2"], image_shas=["c" * 64], failures=[],
+    )
+    save_type_review(tmp_path, "topgunkorea", "bomber-2", confirmed)
+    remember_product(
+        tmp_path, "topgunkorea", "mug-1", title="coffee mug", product_type="",
+        collections=[], slots=["product:mug-1"], image_shas=["d" * 64], failures=[],
+    )
+    save_type_review(tmp_path, "topgunkorea", "mug-1", pending)
+    found = search_index(
+        tmp_path, "topgunkorea", title="another bomber",
+        query={"clip": [1.0, 0.0], "fashion": [1.0, 0.0], "dino": [1.0, 0.0]},
+        approved=[], query_image_sha="c" * 64,
+    )
+    assert found["proposals"] == []
+    assert found["sameFileExcluded"] == 1
+    assert found["autoMatch"] is False
+    reviewed = client.post("/v1/commerce/type-review", headers=OURS, json={
+        "productId": "mug-1", "status": "unknown", "note": "머그잔은 의류 유형이 아닙니다.",
+    })
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["catalogChanged"] is False and reviewed.json()["accuracy"] is None
+    judged = client.post("/v1/commerce/judgments", headers=OURS, json={
+        "leftId": "mug-1", "rightId": "bomber-2", "judgment": "different-type", "note": "사람이 다른 유형으로 보았습니다.",
+    })
+    assert judged.json()["accuracy"] is None and judged.json()["applied"] is False
+    blocked = client.post("/v1/commerce/layout", headers=OURS, json={"mode": "korea_first", "conflict": True})
+    assert blocked.status_code == 409
+
+
+def test_duplicate_inference_runs_once():
+    import time
+
+    calls = []
+
+    def work() -> str:
+        calls.append(1)
+        time.sleep(0.2)
+        return "done"
+
+    queue = InferenceQueue()
+    results: list[str] = []
+
+    def run() -> None:
+        results.append(queue.submit("same", work, 2))
+
+    threads = [threading.Thread(target=run) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert calls == [1]
+    assert results == ["done"] * 5
 
 
 def test_process_image_keeps_center_color():

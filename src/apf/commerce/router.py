@@ -18,11 +18,14 @@ from .index_store import (
     MAX_IMAGES,
     cached_image,
     index_root,
+    read_product,
     remember_image,
     remember_product,
+    save_type_review,
     search_index,
     status,
 )
+from .type_review import input_conflict, judge_type, operator_type
 from .vision import (
     analyze_photo,
     cosine,
@@ -70,6 +73,23 @@ class MatchIn(BaseModel):
 class LayoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: str
+    conflict: bool = False
+
+
+class TypeReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    productId: str
+    status: str
+    family: str | None = None
+    note: str = ""
+
+
+class JudgmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    leftId: str
+    rightId: str
+    judgment: str
+    note: str = ""
 
 
 class IndexImageIn(BaseModel):
@@ -267,13 +287,17 @@ def install_commerce(application: FastAPI) -> None:
                 features = index_features(raw, body.title)
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            conflict = input_conflict(body.title, str(features.get("family") or ""))
+            if conflict:
+                return envelope(ctx, **conflict, visionModelExecuted=True, matchComplete=False)
             found = search_index(
                 index_root(), ctx["platformId"], title=body.title,
                 query={"clip": features["clip"], "fashion": features["fashion"], "dino": features["dino"]},
                 approved=body.approvedHandles,
+                query_image_sha=hashlib.sha256(raw).hexdigest(),
             )
             found.pop("clip", None)
-            return envelope(ctx, **found, visionModelExecuted=True)
+            return envelope(ctx, **found, visionModelExecuted=True, matchComplete=False)
         visual = _visual_match(body)
         if visual is None:
             result = match_candidates(body.title, [item.model_dump() for item in body.candidates])
@@ -287,7 +311,9 @@ def install_commerce(application: FastAPI) -> None:
         modes = {"us_only", "both", "korea_first", "korea_switch"}
         if body.mode not in modes:
             raise HTTPException(status_code=422, detail="노출 방식이 올바르지 않습니다.")
-        return envelope(ctx, mode=body.mode, published=False, customerVisible=False)
+        if body.conflict:
+            raise HTTPException(status_code=409, detail="상품정보가 일치하지 않아 자동 배치를 멈춥니다.")
+        return envelope(ctx, mode=body.mode, published=False, customerVisible=False, appliedToPublic=False)
 
     @application.post("/v1/commerce/recommend")
     def recommend(
@@ -326,12 +352,50 @@ def install_commerce(application: FastAPI) -> None:
             detail=f"PRODUCT_IMPLEMENT_HOLD: 학습 결과를 자동 적용하지 않습니다. 요청 {ctx['requestId']}",
         )
 
+    @application.post("/v1/commerce/type-review")
+    def review_type(
+        body: TypeReviewIn, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        try:
+            stored = read_product(index_root(), ctx["platformId"], body.productId)
+            if stored is None:
+                raise KeyError(body.productId)
+            current = stored.get("typeReview") if isinstance(stored.get("typeReview"), dict) else judge_type(title=str(stored.get("title") or ""))
+            updated = operator_type(current, status=body.status, family=body.family, note=body.note)
+            save_type_review(index_root(), ctx["platformId"], body.productId, updated)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="인덱스에 상품이 없습니다.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return envelope(ctx, review=updated, catalogChanged=False, accuracy=None)
+
+    @application.post("/v1/commerce/judgments")
+    def judgments(
+        body: JudgmentIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        allowed = {"same-product", "color-variant", "similar-design", "different-type"}
+        if body.judgment not in allowed:
+            raise HTTPException(status_code=422, detail="사람 검토 구분이 올바르지 않습니다.")
+        bucket = request.app.state.commerce_notes.setdefault(ctx["platformId"], [])
+        bucket.append({
+            "kind": "human-judgment",
+            "leftId": body.leftId,
+            "rightId": body.rightId,
+            "judgment": body.judgment,
+            "note": body.note,
+            "requestId": ctx["requestId"],
+            "applied": False,
+        })
+        return envelope(ctx, recorded=True, applied=False, accuracy=None, humanLabeled=True)
+
     @application.post("/v1/commerce/demand")
     def demand(ctx: Annotated[dict[str, str], Depends(context)]) -> None:
         raise HTTPException(status_code=501, detail={
             "supported": False,
             "requestId": ctx["requestId"],
             "reason": "수요 예측은 아직 구현하지 않았습니다.",
+            "forecast": None,
+            "inputs": ["전시 재고", "홍보 재고", "판매 재고", "국내 SKU", "조회", "관심상품", "추천 선택", "주문 전환"],
         })
 
     @application.post("/v1/commerce/inventory")
@@ -340,4 +404,6 @@ def install_commerce(application: FastAPI) -> None:
             "supported": False,
             "requestId": ctx["requestId"],
             "reason": "재고 및 생산량 분석은 아직 구현하지 않았습니다.",
+            "forecast": None,
+            "inputs": ["미국 전시 재고", "미국 홍보 재고", "미국 판매 재고", "국내 생산 SKU", "국내 재고"],
         })

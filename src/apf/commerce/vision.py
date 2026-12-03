@@ -7,6 +7,8 @@ import threading
 import time
 from typing import Any
 
+from .queue import inference_queue
+
 _LOCK = threading.RLock()
 
 LABELS = (
@@ -285,34 +287,43 @@ def index_features(data: bytes, title: str) -> dict[str, object]:
         raise RuntimeError("이미지 모델 실행이 켜져 있지 않습니다.")
     if len(data) > 8 * 1024 * 1024:
         raise ValueError("이미지가 8MB를 넘습니다.")
+    key = hashlib.sha256(data).hexdigest() + "\n" + title
+
+    def run() -> dict[str, object]:
+        try:
+            with _LOCK:
+                analyzed = _analyze_loaded(data, title, {
+                    "visionModelExecuted": False,
+                    "sameProduct": False,
+                    "purchasable": False,
+                    "licenseProof": False,
+                    "accuracy": None,
+                    **dominant_color(data),
+                })
+        except RuntimeError as exc:
+            if exc.__class__.__name__ != "OutOfMemoryError":
+                raise
+            module = _MODELS.get("torch")
+            if module is not None and module.cuda.is_available():
+                module.cuda.empty_cache()
+            raise RuntimeError("GPU 메모리가 부족합니다.") from exc
+        return {
+            "clip": analyzed.pop("_clip"),
+            "fashion": analyzed.pop("_fashion"),
+            "dino": analyzed.pop("_dino"),
+            "family": analyzed.get("family"),
+            "labelProbability": analyzed.get("labelProbability"),
+            "textAlignment": analyzed.get("textAlignment"),
+            "color": analyzed.get("color"),
+            "material": "미확인",
+            "origin": "미확인",
+            "visionModelExecuted": True,
+            "accuracy": None,
+            "sameProduct": False,
+        }
+
+    timeout = float(os.getenv("ARKAON_INFERENCE_TIMEOUT", "120"))
     try:
-        with _LOCK:
-            analyzed = _analyze_loaded(data, title, {
-                "visionModelExecuted": False,
-                "sameProduct": False,
-                "purchasable": False,
-                "licenseProof": False,
-                "accuracy": None,
-                **dominant_color(data),
-            })
-    except RuntimeError as exc:
-        if exc.__class__.__name__ != "OutOfMemoryError":
-            raise
-        module = _MODELS.get("torch")
-        if module is not None and module.cuda.is_available():
-            module.cuda.empty_cache()
-        raise RuntimeError("GPU 메모리가 부족합니다.") from exc
-    return {
-        "clip": analyzed.pop("_clip"),
-        "fashion": analyzed.pop("_fashion"),
-        "dino": analyzed.pop("_dino"),
-        "family": analyzed.get("family"),
-        "labelProbability": analyzed.get("labelProbability"),
-        "textAlignment": analyzed.get("textAlignment"),
-        "color": analyzed.get("color"),
-        "material": "미확인",
-        "origin": "미확인",
-        "visionModelExecuted": True,
-        "accuracy": None,
-        "sameProduct": False,
-    }
+        return inference_queue.submit(key, run, timeout)
+    except TimeoutError as exc:
+        raise RuntimeError("분석 시간이 초과되어 분석 완료로 기록하지 않습니다.") from exc
