@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import hmac
+import json
+import os
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from . import ENGINE, VERSION
+from .engine import classify_text, families, inspect_bytes, match_candidates, process_image
+
+
+class AnalyzeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    declaredType: str | None = None
+
+
+class CollectionIn(BaseModel):
+    handle: str
+    title: str = ""
+
+
+class ClassifyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    collections: list[CollectionIn] = []
+
+
+class CandidateIn(BaseModel):
+    handle: str
+    title: str = ""
+    productType: str = ""
+
+
+class MatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    candidates: list[CandidateIn] = []
+    targetHandle: str | None = None
+
+
+class LayoutIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: str
+
+
+class NoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str
+
+
+def platform_keys() -> dict[str, str]:
+    raw = os.getenv("ARKAON_COMMERCE_KEYS", "").strip()
+    if not raw:
+        return {}
+    loaded = json.loads(raw)
+    if not isinstance(loaded, dict):
+        raise HTTPException(status_code=503, detail="상거래 인증키 형식이 올바르지 않습니다.")
+    return {str(key): str(value) for key, value in loaded.items()}
+
+
+def authorize(platform_id: str, authorization: str) -> str:
+    keys = platform_keys()
+    if not keys:
+        raise HTTPException(status_code=503, detail="상거래 인증키가 설정되지 않았습니다.")
+    token = authorization.removeprefix("Bearer ").strip()
+    expected = keys.get(platform_id)
+    if expected is None or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=403, detail="플랫폼 인증이 일치하지 않습니다.")
+    return platform_id
+
+
+def context(
+    request: Request,
+    x_platform_id: Annotated[str, Header(alias="X-Platform-Id")],
+    authorization: Annotated[str, Header()],
+) -> dict[str, str]:
+    platform_id = authorize(x_platform_id, authorization)
+    request_id = str(uuid4())
+    request.state.commerce_request_id = request_id
+    return {"platformId": platform_id, "requestId": request_id}
+
+
+def envelope(ctx: dict[str, str], **payload: object) -> JSONResponse:
+    body = {
+        "engine": ENGINE,
+        "version": VERSION,
+        "requestId": ctx["requestId"],
+        "platformId": ctx["platformId"],
+        "productImplementationHold": True,
+        "promoted": False,
+        **payload,
+    }
+    return JSONResponse(body, headers={"X-Request-Id": ctx["requestId"]})
+
+
+def install_commerce(application: FastAPI) -> None:
+    application.state.commerce_notes = {}
+
+    @application.post("/v1/commerce/analyze")
+    async def analyze(
+        request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        content_type = request.headers.get("content-type", "")
+        data = await request.body()
+        try:
+            if content_type.startswith("image/") or content_type == "application/octet-stream":
+                analysis = inspect_bytes(data)
+            else:
+                item = AnalyzeIn.model_validate_json(data or b"{}")
+                analysis = {
+                    "title": item.title,
+                    "declaredType": item.declaredType,
+                    "pixelsSeen": False,
+                    "visionModelExecuted": False,
+                }
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return envelope(ctx, analysis=analysis, visionModelExecuted=False)
+
+    @application.post("/v1/commerce/classify")
+    def classify(
+        body: ClassifyIn, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        collections = [item.model_dump() for item in body.collections]
+        return envelope(ctx, **classify_text(body.title, collections))
+
+    @application.post("/v1/commerce/process-image")
+    async def edit_image(
+        request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        try:
+            edited = process_image(await request.body())
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return envelope(ctx, edit=edited, visionModelExecuted=False)
+
+    @application.post("/v1/commerce/match")
+    def match(
+        body: MatchIn, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        if body.targetHandle:
+            target = next((item for item in body.candidates if item.handle == body.targetHandle), None)
+            if target is None:
+                raise HTTPException(status_code=404, detail="대응 후보가 없습니다.")
+            left = families(body.title)
+            right = families(f"{target.title} {target.productType}")
+            if left and right and left.isdisjoint(right):
+                raise HTTPException(status_code=409, detail="상품 유형이 달라 대체 매칭으로 연결하지 않습니다.")
+        result = match_candidates(body.title, [item.model_dump() for item in body.candidates])
+        return envelope(ctx, **result)
+
+    @application.post("/v1/commerce/layout")
+    def layout(
+        body: LayoutIn, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        modes = {"us_only", "both", "korea_first", "korea_switch"}
+        if body.mode not in modes:
+            raise HTTPException(status_code=422, detail="노출 방식이 올바르지 않습니다.")
+        return envelope(ctx, mode=body.mode, published=False, customerVisible=False)
+
+    @application.post("/v1/commerce/recommend")
+    def recommend(
+        body: MatchIn, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        result = match_candidates(body.title, [item.model_dump() for item in body.candidates])
+        return envelope(ctx, recommendations=result["proposals"], visionModelExecuted=False)
+
+    @application.post("/v1/commerce/audit")
+    def audit(
+        body: NoteIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        bucket = request.app.state.commerce_notes.setdefault(ctx["platformId"], [])
+        bucket.append({"kind": "audit", "note": body.note, "requestId": ctx["requestId"], "applied": False})
+        return envelope(ctx, recorded=True, applied=False)
+
+    @application.get("/v1/commerce/learning")
+    def learning(
+        request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        notes = request.app.state.commerce_notes.get(ctx["platformId"], [])
+        return envelope(ctx, notes=notes, applied=False)
+
+    @application.post("/v1/commerce/learning")
+    def remember(
+        body: NoteIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        bucket = request.app.state.commerce_notes.setdefault(ctx["platformId"], [])
+        bucket.append({"kind": "learning", "note": body.note, "requestId": ctx["requestId"], "applied": False})
+        return envelope(ctx, recorded=True, applied=False)
+
+    @application.post("/v1/commerce/learning/apply")
+    def apply_learning(ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        raise HTTPException(
+            status_code=409,
+            detail=f"PRODUCT_IMPLEMENT_HOLD: 학습 결과를 자동 적용하지 않습니다. 요청 {ctx['requestId']}",
+        )
+
+    @application.post("/v1/commerce/demand")
+    def demand(ctx: Annotated[dict[str, str], Depends(context)]) -> None:
+        raise HTTPException(status_code=501, detail={
+            "supported": False,
+            "requestId": ctx["requestId"],
+            "reason": "수요 예측은 아직 구현하지 않았습니다.",
+        })
+
+    @application.post("/v1/commerce/inventory")
+    def inventory(ctx: Annotated[dict[str, str], Depends(context)]) -> None:
+        raise HTTPException(status_code=501, detail={
+            "supported": False,
+            "requestId": ctx["requestId"],
+            "reason": "재고 및 생산량 분석은 아직 구현하지 않았습니다.",
+        })

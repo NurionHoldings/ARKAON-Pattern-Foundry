@@ -3,6 +3,7 @@
 현재 #039는 tenant-scoped 대상 API와 인증된 한국어 운영·검토 콘솔 shell을 제공한다.
 검토·후보 live adapter, 외부 서명 검증 수신, 운영 IAM 연동 전까지 제품 상태는
 `PRODUCT_IMPLEMENT_HOLD`이며 Intent_DNA 변경, MJN 쓰기, 자동 자산 승격은 잠겨 있다.
+상품 분석은 `src/apf/commerce`의 `/v1/commerce`이며, 이 모듈도 같은 보류를 유지하고 학습 결과를 자동 적용하지 않는다.
 
 에테르니언과 아르카온이 허가된 시스템을 구조적으로 분석하여 재사용 가능한 설계자산을 생산하는 지식제조 엔진입니다.
 
