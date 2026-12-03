@@ -132,6 +132,15 @@ def read_product(root: Path, platform_id: str, product_id: str) -> dict[str, Any
     return _read(_product_path(root, platform_id, product_id))
 
 
+def save_taxonomy_v2(root: Path, platform_id: str, product_id: str, review: dict[str, Any]) -> None:
+    path = _product_path(root, platform_id, product_id)
+    current = _read(path)
+    if current is None:
+        raise KeyError(product_id)
+    current["taxonomyV2"] = review
+    _write(path, current)
+
+
 def save_type_review(root: Path, platform_id: str, product_id: str, review: dict[str, Any]) -> None:
     path = _product_path(root, platform_id, product_id)
     current = _read(path)

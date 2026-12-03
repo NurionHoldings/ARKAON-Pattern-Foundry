@@ -13,6 +13,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from . import ENGINE, VERSION
+from .business import (
+    assess_import,
+    compare_profit,
+    demand_sufficiency,
+    inventory_position,
+    plan_production,
+)
 from .engine import classify_text, families, inspect_bytes, match_candidates, process_image
 from .index_store import (
     MAX_IMAGES,
@@ -82,6 +89,61 @@ class TypeReviewIn(BaseModel):
     status: str
     family: str | None = None
     note: str = ""
+
+
+class QuantityIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    displayQty: int | None = None
+    promoQty: int | None = None
+    sampleQty: int | None = None
+    saleQty: int | None = None
+    minimumOnHand: int | None = None
+    supplierMinimum: int | None = None
+    leadDays: int | None = None
+    unitCost: int | None = None
+    logisticsCost: int | None = None
+
+
+class ProductionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    domesticSku: str | None = None
+    usProductId: str | None = None
+    method: str | None = None
+    minimumQuantity: int | None = None
+    leadDays: int | None = None
+    unitCost: int | None = None
+    createOrder: bool = False
+    applyLabel: bool = False
+
+
+class StockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: str | None = None
+    purpose: str | None = None
+    onHand: int | None = None
+    reserved: int | None = None
+
+
+class ProfitIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    simulation: bool = True
+    importUnits: int | None = None
+    domesticUnits: int | None = None
+    importUnitCost: int | None = None
+    domesticUnitCost: int | None = None
+    importPrice: int | None = None
+    domesticPrice: int | None = None
+
+
+class DemandEventIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str
+    productId: str
+
+
+class DemandEventsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[DemandEventIn] = []
 
 
 class JudgmentIn(BaseModel):
@@ -387,6 +449,37 @@ def install_commerce(application: FastAPI) -> None:
             "applied": False,
         })
         return envelope(ctx, recorded=True, applied=False, accuracy=None, humanLabeled=True)
+
+    @application.post("/v1/commerce/import/assess")
+    def import_assess(body: QuantityIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        return envelope(ctx, **assess_import(body.model_dump()))
+
+    @application.post("/v1/commerce/production/plan")
+    def production_plan(body: ProductionIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        result = plan_production(body.model_dump())
+        if result["status"] == "blocked":
+            raise HTTPException(status_code=409, detail=result["reason"])
+        return envelope(ctx, **result)
+
+    @application.post("/v1/commerce/inventory/position")
+    def stock_position(body: StockIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        return envelope(ctx, **inventory_position(body.model_dump()))
+
+    @application.post("/v1/commerce/profit/compare")
+    def profit_compare(body: ProfitIn, ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        data = body.model_dump()
+        simulation = bool(data.pop("simulation"))
+        return envelope(ctx, **compare_profit(data, simulation=simulation))
+
+    @application.post("/v1/commerce/demand/events")
+    def demand_events(
+        body: DemandEventsIn, request: Request, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        bucket = request.app.state.commerce_notes.setdefault(ctx["platformId"], [])
+        for item in body.events:
+            bucket.append({"kind": "demand-event", "event": item.kind, "productId": item.productId, "applied": False})
+        result = demand_sufficiency([item.model_dump() for item in body.events])
+        return envelope(ctx, **result, applied=False)
 
     @application.post("/v1/commerce/demand")
     def demand(ctx: Annotated[dict[str, str], Depends(context)]) -> None:
