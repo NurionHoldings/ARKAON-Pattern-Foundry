@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -13,7 +14,24 @@ from pydantic import BaseModel, ConfigDict
 
 from . import ENGINE, VERSION
 from .engine import classify_text, families, inspect_bytes, match_candidates, process_image
-from .vision import analyze_photo, cosine, embed_shape, rank_visual, vision_enabled
+from .index_store import (
+    MAX_IMAGES,
+    cached_image,
+    index_root,
+    remember_image,
+    remember_product,
+    search_index,
+    status,
+)
+from .vision import (
+    analyze_photo,
+    cosine,
+    embed_shape,
+    index_features,
+    model_fingerprint,
+    rank_visual,
+    vision_enabled,
+)
 
 
 class AnalyzeIn(BaseModel):
@@ -52,6 +70,20 @@ class MatchIn(BaseModel):
 class LayoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: str
+
+
+class IndexImageIn(BaseModel):
+    imageBase64: str
+
+
+class IndexIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    productId: str
+    title: str
+    productType: str = ""
+    collections: list[str] = []
+    slots: list[str] = []
+    images: list[IndexImageIn]
 
 
 class NoteIn(BaseModel):
@@ -173,6 +205,48 @@ def install_commerce(application: FastAPI) -> None:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return envelope(ctx, edit=edited, visionModelExecuted=False)
 
+    @application.post("/v1/commerce/index")
+    def build_index(
+        body: IndexIn, ctx: Annotated[dict[str, str], Depends(context)],
+    ) -> JSONResponse:
+        if not vision_enabled():
+            raise HTTPException(status_code=503, detail="이미지 모델 실행이 켜져 있지 않습니다.")
+        if not body.productId.strip() or len(body.images) > MAX_IMAGES:
+            raise HTTPException(status_code=422, detail="상품 식별번호 또는 이미지 수를 확인하세요.")
+        root = index_root()
+        fingerprint = model_fingerprint()
+        stored = skipped = failed = 0
+        shas: list[str] = []
+        failures: list[dict[str, str]] = []
+        for item in body.images:
+            try:
+                raw = base64.b64decode(item.imageBase64)
+                digest = hashlib.sha256(raw).hexdigest()
+                if cached_image(root, ctx["platformId"], digest, fingerprint):
+                    skipped += 1
+                else:
+                    features = index_features(raw, body.title)
+                    remember_image(root, ctx["platformId"], digest, fingerprint, features)
+                    stored += 1
+                shas.append(digest)
+            except (ValueError, RuntimeError) as exc:
+                failed += 1
+                failures.append({"reason": str(exc)})
+        remember_product(
+            root, ctx["platformId"], body.productId, title=body.title,
+            product_type=body.productType, collections=body.collections,
+            slots=body.slots, image_shas=shas, failures=failures,
+        )
+        return envelope(
+            ctx, stored=stored, skipped=skipped, failed=failed,
+            visionModelExecuted=stored + skipped > 0 and failed == 0,
+            productId=body.productId,
+        )
+
+    @application.get("/v1/commerce/index")
+    def index_status(ctx: Annotated[dict[str, str], Depends(context)]) -> JSONResponse:
+        return envelope(ctx, **status(index_root(), ctx["platformId"]), visionModelExecuted=False)
+
     @application.post("/v1/commerce/match")
     def match(
         body: MatchIn, ctx: Annotated[dict[str, str], Depends(context)],
@@ -185,6 +259,21 @@ def install_commerce(application: FastAPI) -> None:
             right = families(f"{target.title} {target.productType}")
             if left and right and left.isdisjoint(right):
                 raise HTTPException(status_code=409, detail="상품 유형이 달라 대체 매칭으로 연결하지 않습니다.")
+        if body.imageBase64 and not any(item.imageBase64 for item in body.candidates):
+            if not vision_enabled():
+                raise HTTPException(status_code=503, detail="이미지 모델 실행이 켜져 있지 않습니다.")
+            try:
+                raw = base64.b64decode(body.imageBase64)
+                features = index_features(raw, body.title)
+            except (ValueError, RuntimeError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            found = search_index(
+                index_root(), ctx["platformId"], title=body.title,
+                query={"clip": features["clip"], "fashion": features["fashion"], "dino": features["dino"]},
+                approved=body.approvedHandles,
+            )
+            found.pop("clip", None)
+            return envelope(ctx, **found, visionModelExecuted=True)
         visual = _visual_match(body)
         if visual is None:
             result = match_candidates(body.title, [item.model_dump() for item in body.candidates])

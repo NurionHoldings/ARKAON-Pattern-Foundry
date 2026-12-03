@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import threading
 import time
 from typing import Any
+
+_LOCK = threading.RLock()
 
 LABELS = (
     ("bomber", "a product photo of a bomber jacket"),
@@ -183,6 +186,14 @@ def analyze_photo(data: bytes, title: str) -> dict[str, object]:
     if not vision_enabled():
         result["reason"] = "이미지 모델 실행이 켜져 있지 않습니다."
         return result
+    with _LOCK:
+        loaded = _analyze_loaded(data, title, result)
+    for key in ("_clip", "_fashion", "_dino"):
+        loaded.pop(key, None)
+    return loaded
+
+
+def _analyze_loaded(data: bytes, title: str, result: dict[str, object]) -> dict[str, object]:
     state = _load()
     torch = state["torch"]
     from PIL import Image
@@ -205,19 +216,24 @@ def analyze_photo(data: bytes, title: str) -> dict[str, object]:
     )
     comparable = title.replace("®", "").replace("™", "").strip()
     english = comparable.isascii() and bool(comparable)
+    image_inputs = state["clipProcessor"](images=image, return_tensors="pt")
+    image_inputs = {key: value.to(state["device"]) for key, value in image_inputs.items()}
+    with torch.inference_mode():
+        image_features = _as_tensor(state["clip"].get_image_features(**image_inputs))
+        image_features = image_features / image_features.norm(dim=-1, keepdim=True)
     text_score = None
     if english:
         text_inputs = state["clipProcessor"](text=[comparable[:300]], return_tensors="pt", padding=True)
         text_inputs = {key: value.to(state["device"]) for key, value in text_inputs.items()}
-        image_inputs = state["clipProcessor"](images=image, return_tensors="pt")
-        image_inputs = {key: value.to(state["device"]) for key, value in image_inputs.items()}
         with torch.inference_mode():
             text_features = _as_tensor(state["clip"].get_text_features(**text_inputs))
-            image_features = _as_tensor(state["clip"].get_image_features(**image_inputs))
             text_features = text_features / text_features.norm(dim=-1, keepdim=True)
-            image_features = image_features / image_features.norm(dim=-1, keepdim=True)
             text_score = round(float((text_features * image_features).sum()), 6)
+    fashion_vector = _image_embedding(data, "fashion")
     shape = _image_embedding(data, "dino")
+    result["_clip"] = [float(value) for value in image_features[0].detach().cpu()]
+    result["_fashion"] = fashion_vector
+    result["_dino"] = shape
     memory = None
     if torch.cuda.is_available():
         memory = int(torch.cuda.max_memory_allocated())
@@ -250,4 +266,53 @@ def analyze_photo(data: bytes, title: str) -> dict[str, object]:
 def embed_shape(data: bytes) -> list[float]:
     if not vision_enabled():
         raise RuntimeError("이미지 모델 실행이 켜져 있지 않습니다.")
-    return _image_embedding(data, "dino")
+    with _LOCK:
+        return _image_embedding(data, "dino")
+
+
+def model_fingerprint() -> str:
+    state = _load()
+    return "|".join((
+        state["clipWeightSha256"],
+        state["fashionWeightSha256"],
+        state["dinoWeightSha256"],
+    ))
+
+
+def index_features(data: bytes, title: str) -> dict[str, object]:
+    """세 모델의 벡터와 유형 확률을 만든다. 벡터는 API 응답에 넣지 않는다."""
+    if not vision_enabled():
+        raise RuntimeError("이미지 모델 실행이 켜져 있지 않습니다.")
+    if len(data) > 8 * 1024 * 1024:
+        raise ValueError("이미지가 8MB를 넘습니다.")
+    try:
+        with _LOCK:
+            analyzed = _analyze_loaded(data, title, {
+                "visionModelExecuted": False,
+                "sameProduct": False,
+                "purchasable": False,
+                "licenseProof": False,
+                "accuracy": None,
+                **dominant_color(data),
+            })
+    except RuntimeError as exc:
+        if exc.__class__.__name__ != "OutOfMemoryError":
+            raise
+        module = _MODELS.get("torch")
+        if module is not None and module.cuda.is_available():
+            module.cuda.empty_cache()
+        raise RuntimeError("GPU 메모리가 부족합니다.") from exc
+    return {
+        "clip": analyzed.pop("_clip"),
+        "fashion": analyzed.pop("_fashion"),
+        "dino": analyzed.pop("_dino"),
+        "family": analyzed.get("family"),
+        "labelProbability": analyzed.get("labelProbability"),
+        "textAlignment": analyzed.get("textAlignment"),
+        "color": analyzed.get("color"),
+        "material": "미확인",
+        "origin": "미확인",
+        "visionModelExecuted": True,
+        "accuracy": None,
+        "sameProduct": False,
+    }

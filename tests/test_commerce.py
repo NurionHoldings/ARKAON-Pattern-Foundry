@@ -9,6 +9,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from apf.api import app
+from apf.commerce.index_store import (
+    cached_image,
+    remember_image,
+    remember_product,
+    search_index,
+    status,
+)
 from apf.commerce.vision import rank_visual
 
 os.environ["ARKAON_COMMERCE_KEYS"] = json.dumps({
@@ -81,6 +88,47 @@ def test_unexecuted_model_is_not_analysis_completion():
     assert [item["handle"] for item in ranked["proposals"]] == ["approved-hat", "closer-hat"]
     assert ranked["blocked"] == ["bomber"]
     assert ranked["proposals"][0]["sameProduct"] is False
+
+
+def test_index_keeps_vectors_private_and_blocks_other_types(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARKAON_COMMERCE_INDEX_DIR", str(tmp_path))
+    refused = client.post("/v1/commerce/index", headers=OURS, json={
+        "productId": "bomber-1", "title": "bomber", "images": [],
+    })
+    assert refused.status_code == 503
+    vector = {"clip": [1.0, 0.0], "fashion": [1.0, 0.0], "dino": [1.0, 0.0], "material": "미확인"}
+    other = {"clip": [0.0, 1.0], "fashion": [0.0, 1.0], "dino": [0.0, 1.0], "material": "미확인"}
+    assert remember_image(tmp_path, "topgunkorea", "a" * 64, "fp", vector) == "stored"
+    assert cached_image(tmp_path, "topgunkorea", "a" * 64, "fp") is True
+    assert remember_image(tmp_path, "topgunkorea", "a" * 64, "fp", vector) == "skipped"
+    remember_image(tmp_path, "topgunkorea", "b" * 64, "fp", other)
+    remember_product(
+        tmp_path, "topgunkorea", "bomber-1", title="flight bomber", product_type="Bomber Jackets",
+        collections=["bomber-jackets"], slots=["product:bomber-1"], image_shas=["a" * 64], failures=[],
+    )
+    remember_product(
+        tmp_path, "topgunkorea", "hat-1", title="premium cap", product_type="Hats",
+        collections=["hats"], slots=["product:hat-1"], image_shas=["b" * 64], failures=[],
+    )
+    found = search_index(
+        tmp_path, "topgunkorea", title="another bomber jacket",
+        query={"clip": [1.0, 0.0], "fashion": [0.2, 0.9], "dino": [1.0, 0.0]},
+        approved=["bomber-1"],
+    )
+    assert [item["handle"] for item in found["proposals"]] == ["bomber-1"]
+    assert found["blockedCount"] == 1
+    assert found["proposals"][0]["sameProduct"] is False
+    assert found["identityThreshold"] is None
+    assert "clip" not in found["proposals"][0]
+    assert found["published"] is False
+    assert status(tmp_path, "other-shop")["products"] == 0
+    empty = search_index(
+        tmp_path, "topgunkorea", title="이름 없는 상품",
+        query={"clip": [1.0, 0.0], "fashion": [1.0, 0.0], "dino": [1.0, 0.0]},
+        approved=[],
+    )
+    assert empty["independent"] is True
+    assert empty["proposals"] == []
 
 
 def test_process_image_keeps_center_color():
