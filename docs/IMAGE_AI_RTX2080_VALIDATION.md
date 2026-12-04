@@ -1,0 +1,6 @@
+# RTX 2080 SUPER local validation
+Operator-reported baseline: d16d346; Python 3.11.9; i9-9900K; RAM 15.85 GiB; RTX 2080 SUPER 8192 MiB; driver 610.88; free disk 557.55 GiB. CPU environment installed, pip check passed, no weights or inference verified.
+Keep .venv-image-ai intact. Create a separate GPU environment only after reviewing ONNX Runtime CUDA/cuDNN compatibility and dependency resolution. A driver alone does not establish CUDA execution.
+First candidate: U2Net-compatible ONNX for background removal. Review upstream weight license separately from code license, provenance and trusted expected SHA-256 before download/use. No automatic download. Run CPU inference first using existing CLI, then GPU comparison with identical input and model. Record actual provider, latency, peak memory, alpha mask and subject preservation. Reject silent CPU fallback for GPU acceptance.
+Next: Korean/English OCR and text bounding boxes; studio object reconstruction only after explicit user confirmation. Use consented images, no external upload. Test actual Studio -> Foundry -> result -> editable object round trip before claiming integration.
+No production, paid APIs, SAM or generative model installation yet. Sequential execution, one model at a time; preserve main and existing environment.
