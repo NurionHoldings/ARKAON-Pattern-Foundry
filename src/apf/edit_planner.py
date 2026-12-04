@@ -55,6 +55,10 @@ def drafts(width: int, height: int, request: str) -> tuple[list[dict], list[str]
     refused = []
     if any(word in text for word in ("생성", "그려", "사물 제거", "인공지능")):
         refused.append("요청에 기존 9개 기능 밖의 표현이 있어 그 부분은 실행하지 않습니다.")
+    if "분리" in text or "누끼" in text:
+        refused.append("MobileSAM 가중치는 승인 전이라 객체 분리를 실행하지 않습니다.")
+    if "글자 인식" in text or "OCR" in text.upper() or "읽어" in text:
+        refused.append("한글 학습 데이터는 승인 전이라 문자 인식을 실행하지 않습니다.")
     asked = []
     if "밝" in text:
         asked.append({"instruction": "밝게"})
