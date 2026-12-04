@@ -9,6 +9,13 @@
       "summary": "브랜드에 어울리는 로고와 명함을 디자인합니다."
     },
     {
+      "id": "image-editor",
+      "title": "사진·이미지 편집",
+      "status": "available",
+      "href": "/services/image-editor.html",
+      "summary": "사진의 구도·색감을 다듬고 PNG로 저장합니다. 파일은 외부로 전송하지 않습니다."
+    },
+    {
       "id": "ai-video",
       "title": "AI 영상 만들기",
       "status": "available",
