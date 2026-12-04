@@ -1,6 +1,6 @@
 /* Navigation remains useful without JavaScript; filters enhance the complete catalog. */
 (() => {
-  const groups = ['create', 'create', 'create', 'create', 'create', 'together', 'together', 'manage', 'manage', 'manage'];
+  const groups = ['create', 'create', 'create', 'create', 'create', 'create', 'together', 'together', 'manage', 'manage', 'manage'];
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const videos = [];
   const visible = new Set();
