@@ -121,6 +121,23 @@ class DevelopmentWatchTests(unittest.TestCase):
         self.assertEqual(queue["tasks"]["ledger-005"]["result_comment_id"], 80)
         self.assertEqual(queue["used_approvals"].count(granted["digest"]), 1)
 
+    def test_receive_only_ignores_valid_grants_and_existing_tasks(self):
+        granted = approval()
+        queue = empty_queue()
+        comment = {"id": 31, "author": "NurionHoldings", "body": BODY}
+        plan_watch([], queue, [], NOW, receive_only=True)
+        actions = plan_watch([comment], queue, [granted], NOW, receive_only=True)
+        self.assertEqual([item["kind"] for item in actions], ["waiting"])
+        self.assertEqual(queue["seen_comments"], [])
+        self.assertEqual(queue["used_approvals"], [])
+        self.assertEqual(queue["tasks"], {})
+        receive_granted([comment], queue, [granted], NOW)
+        before = list(queue["used_approvals"])
+        actions = plan_watch([comment], queue, [granted], NOW, receive_only=True)
+        self.assertEqual(actions, [])
+        self.assertEqual(queue["used_approvals"], before)
+        self.assertFalse(queue["tasks"]["ledger-005"].get("reported"))
+
     def test_live_pid_keeps_the_single_instance(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "watcher.pid"
