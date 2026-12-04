@@ -77,7 +77,7 @@ def poll(root: Path) -> list[str]:
 
     def receive(queue: dict) -> None:
         queue["watcher_pid"] = os.getpid()
-        pending.extend(plan_watch(comments, queue, [], datetime.now(timezone.utc)))
+        pending.extend(plan_watch(comments, queue, [], datetime.now(timezone.utc), receive_only=True))
 
     locked_update(queue_path, receive)
     published: list[str] = []
