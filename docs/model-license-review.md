@@ -55,3 +55,7 @@ A source-code license does not by itself license a separately distributed weight
 4. OCR fixtures are `시험 상품`, `49,000원 19,900원`, `010-1234-5678`, and `https://example.com/item`. Record text and box coordinates. A CPU Tesseract result must be labeled CPU.
 5. Map accepted boxes to editor text objects. The editor bridge on 4183 is still the old process and was not reloaded.
 6. An automatic inspect pass is not a commercial design score.
+
+## ledger-003 submission
+
+Submitted again on 2026-12-04 without downloading a weight. `operator_approved` stays false for MobileSAM, SAM, U²-Net, PaddleOCR, Tesseract Korean data, and LaMa. A git blob pin is not a SHA-256 of the local file. No file was fetched from the model hosts in this pass.

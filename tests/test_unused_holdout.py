@@ -37,6 +37,11 @@ class UnusedHoldoutTests(unittest.TestCase):
             trial_paths(4183, __import__("pathlib").Path(r"C:\temp\arkaon-image-trial"))
         with self.assertRaises(ValueError):
             trial_paths(4186, __import__("pathlib").Path(r"C:\Users\NEW\ARKAON-Image-AI\state"))
+        with self.assertRaises(ValueError):
+            trial_paths(4186, __import__("pathlib").Path(r"C:\temp\arkaon-image-guard"))
+        token, jobs = trial_paths(4187, __import__("pathlib").Path(r"C:\temp\arkaon-image-guard"))
+        self.assertTrue(str(token).endswith("bridge-token.txt"))
+        self.assertTrue(str(jobs).endswith("image-jobs.jsonl"))
 
     def test_second_set_of_twenty_keeps_the_original_when_removal_would_damage_it(self):
         evo = QualityEvolution()

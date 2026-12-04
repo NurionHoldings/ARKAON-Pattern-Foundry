@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from apf.edit_planner import preview_drafts  # noqa: E402
+from apf.guard_session import GuardSession  # noqa: E402
 from apf.image_engine import assess_removal, decode_image, execute_request, preview_background_removal  # noqa: E402
 from apf.ocr_objects import OcrRefused, recognize  # noqa: E402
 from apf.quality_evolution import QualityEvolution  # noqa: E402
@@ -30,6 +31,8 @@ STATE = Path(os.environ["ARKAON_IMAGE_STATE"])
 TOKEN_PATH, JOB_PATH = trial_paths(PORT, STATE)
 TOKEN = ""
 EVOLUTION = QualityEvolution()
+GUARD = GuardSession()
+PREVIEW_PATHS = {"/capabilities", "/preview", "/guard/stop", "/guard/cancel", "/guard/restore", "/guard/failures"}
 
 
 def append_job(job: dict) -> None:
@@ -60,6 +63,9 @@ class Handler(BaseHTTPRequestHandler):
         if not origin and self.client_address[0] != "127.0.0.1":
             self._send(403, b'{"error":"origin"}', "application/json")
             return False
+        preview_only = os.environ.get("ARKAON_IMAGE_PREVIEW_ONLY") == "1" and self.path in PREVIEW_PATHS
+        if preview_only:
+            return True
         if self.headers.get("X-Arkaon-Local-Token") != TOKEN:
             self._send(401, b'{"error":"token"}', "application/json")
             return False
@@ -73,6 +79,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/guard/failures":
+            if not self._guard():
+                return
+            self._send(200, json.dumps({"failures": GUARD.failures()}, ensure_ascii=False).encode("utf-8"), "application/json")
+            return
         if self.path != "/capabilities" or not self._guard():
             if self.path != "/capabilities":
                 self._send(404, b'{"error":"not found"}', "application/json")
@@ -89,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, json.dumps(body, ensure_ascii=False).encode("utf-8"), "application/json")
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path not in {"/preview", "/execute", "/plan", "/separate", "/ocr", "/evolution/compare"}:
+        if self.path not in {"/preview", "/execute", "/plan", "/separate", "/ocr", "/evolution/compare", "/guard/stop", "/guard/cancel", "/guard/restore"}:
             self._send(404, b'{"error":"not found"}', "application/json")
             return
         length = int(self.headers.get("Content-Length", "0"))
@@ -120,6 +131,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/preview":
             self._preview(image, payload.get("protected"))
             return
+        if self.path == "/guard/stop":
+            self._stop(image)
+            return
+        if self.path == "/guard/cancel":
+            self._cancel(str(payload.get("job_id") or ""))
+            return
+        if self.path == "/guard/restore":
+            self._restore(str(payload.get("job_id") or ""))
+            return
         self._execute(image, payload)
 
     def _refuse(self, function, image: bytes) -> None:
@@ -138,14 +158,45 @@ class Handler(BaseHTTPRequestHandler):
             return
         raw = BytesIO()
         preview.save(raw, format="PNG")
+        record = GUARD.preview(image, summary)
         body = {
             "engine": "rule",
             "model": None,
             "suspected": summary["suspected"],
             "reason": summary["reason"],
             "preview_png_hex": raw.getvalue().hex(),
+            "job_id": record["job_id"],
+            "original_sha256": record["original_sha256"],
+            "changed": False,
         }
         self._send(200, json.dumps(body).encode("utf-8"), "application/json")
+
+    def _stop(self, image: bytes) -> None:
+        try:
+            summary = assess_removal(decode_image(image))
+        except (KeyError, ValueError) as error:
+            self._send(400, json.dumps({"error": str(error)}).encode("utf-8"), "application/json")
+            return
+        record = GUARD.stop(image, summary)
+        if record["stopped"]:
+            append_job({key: value for key, value in record.items() if key != "changed"})
+        self._send(200, json.dumps(record).encode("utf-8"), "application/json")
+
+    def _cancel(self, job_id: str) -> None:
+        try:
+            record = GUARD.cancel(job_id)
+        except KeyError as error:
+            self._send(404, json.dumps({"error": str(error)}).encode("utf-8"), "application/json")
+            return
+        self._send(200, json.dumps(record).encode("utf-8"), "application/json")
+
+    def _restore(self, job_id: str) -> None:
+        try:
+            record = GUARD.restore(job_id)
+        except KeyError as error:
+            self._send(404, json.dumps({"error": str(error)}).encode("utf-8"), "application/json")
+            return
+        self._send(200, json.dumps(record).encode("utf-8"), "application/json")
 
     def _execute(self, image: bytes, payload: dict) -> None:
         started = time.perf_counter()

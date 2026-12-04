@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-LIVE_PORTS = {4183, 4184}
+LIVE_PORTS = {4183, 4184, 4186}
 
 
 def trial_paths(port: int, state: Path) -> tuple[Path, Path]:
