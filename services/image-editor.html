@@ -40,6 +40,9 @@ canvas{display:block;max-width:100%;max-height:min(66vh,820px);width:auto;height
 <p>사진을 불러와 크기를 조절하고 색감과 구도를 다듬어 보세요. 원본 파일은 변경되지 않습니다.</p>
 <label for="file">사진 선택 (PNG, JPG, WebP · 12MB 이하)</label>
 <input id="file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+<section aria-label="아르카온 편집 지원"><h2>아르카온 편집 지원</h2><div class="actions"><button id="analyze" type="button">사진 분석</button><button id="autoAdjust" type="button">자동 보정</button></div><p id="analysisResult" role="status"></p><label for="intent">어떻게 수정할까요?</label><input id="intent" type="text" maxlength="100" placeholder="예: 조금 밝게, 정사각형, 오른쪽 회전"><button id="applyIntent" type="button">요청 적용</button><p id="intentResult" role="status"></p><h2>스타일 견본</h2><div id="variants" class="controls"></div><button id="makeVariants" type="button">견본 3개 만들기</button></section>
+<h2>부분 편집 및 수정 이력</h2><p>미리보기에서 영역을 드래그한 후 부분 보정을 적용하세요. 구도 변경 시 선택 영역은 화면 비율을 기준으로 유지됩니다.</p><div class="controls"><button id="regionMode" type="button" aria-pressed="false">영역 선택</button><button id="regionBright" type="button">선택 영역 밝게</button><button id="regionGray" type="button">선택 영역 흑백</button><button id="regionClear" type="button">부분 보정 지우기</button><button id="checkpoint" type="button">현재 버전 기록</button><button id="undoVersion" type="button">이전 버전 복원</button></div><p id="regionStatus" role="status"></p><label for="versions">기록된 버전</label><select id="versions"><option value="">버전 선택</option></select><button id="restoreVersion" type="button">선택 버전 복원</button>
+<h2>나의 편집 스타일</h2><label><input id="rememberStyle" type="checkbox"> 이 브라우저에 색감 선호 저장 동의</label><div class="controls"><button id="saveStyle" type="button">현재 색감 기억</button><button id="useStyle" type="button">기억한 색감 적용</button><button id="forgetStyle" type="button">기억 삭제</button></div><p id="styleStatus" role="status"></p>
 <label for="ratio">화면 비율</label>
 <select id="ratio"><option value="original">원본 비율</option><option value="1:1">정사각형 1:1</option><option value="4:3">가로 4:3</option><option value="16:9">와이드 16:9</option><option value="3:4">세로 3:4</option></select>
 <label for="outputSize">저장 크기</label><select id="outputSize"><option value="800">작게 (800px · 로고용 권장)</option><option value="1200" selected>보통 (1200px)</option><option value="1600">크게 (1600px)</option></select>
@@ -71,7 +74,7 @@ const ids=['ratio','outputSize','zoom','panX','panY','brightness','contrast','sa
 const defaults={ratio:'original',outputSize:'1200',zoom:'100',panX:'0',panY:'0',brightness:'100',contrast:'100',saturation:'100',background:'transparent',caption:''};
 let img=null,rotation=0,flipped=false,originalName='arkaon-image',currentUrl=null;
 function status(message){$('status').textContent=message;}
-function reset(keepImage=true){Object.entries(defaults).forEach(([id,value])=>$(id).value=value);rotation=0;flipped=false;if(!keepImage)img=null;render();}
+function reset(keepImage=true){regions=[];selection=null;Object.entries(defaults).forEach(([id,value])=>$(id).value=value);rotation=0;flipped=false;if(!keepImage)img=null;render();}
 function validSignature(file,bytes){
  const b=new Uint8Array(bytes),png=b.length>=8&&[137,80,78,71,13,10,26,10].every((n,i)=>b[i]===n);
  const jpg=b.length>=3&&b[0]===255&&b[1]===216&&b[2]===255;
@@ -97,6 +100,7 @@ function render(){
  const caption=$('caption').value.trim();if(caption){
  ctx.save();const size=Math.max(20,Math.round(w/24));ctx.font='700 '+size+'px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='bottom';ctx.shadowColor='#000a';ctx.shadowBlur=10;ctx.fillStyle='#fff';ctx.fillText(caption,w/2,h-size/2,w-32);ctx.restore();
  }
+ applyRegions();
  $('dimensions').textContent=w+' × '+h+' px';$('save').disabled=false;
 }
 $('file').addEventListener('change',async e=>{
@@ -106,7 +110,7 @@ $('file').addEventListener('change',async e=>{
  const url=URL.createObjectURL(file);const next=new Image();
  try{await new Promise((resolve,reject)=>{next.onload=resolve;next.onerror=reject;next.src=url;});
  if(!next.naturalWidth||!next.naturalHeight||next.naturalWidth*next.naturalHeight>40000000)throw Error('크기 초과');
- if(currentUrl)URL.revokeObjectURL(currentUrl);currentUrl=url;img=next;originalName=file.name.replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);reset();status('편집할 사진을 불러왔습니다.');
+ if(currentUrl)URL.revokeObjectURL(currentUrl);currentUrl=url;img=next;regions=[];selection=null;history=[];refreshVersions();originalName=file.name.replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);reset();status('편집할 사진을 불러왔습니다.');
  }catch{URL.revokeObjectURL(url);status('이미지를 열 수 없습니다. 해상도가 너무 높거나 손상된 파일일 수 있습니다.');}
  e.target.value='';
 });
@@ -121,6 +125,49 @@ $('save').onclick=()=>{
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=(originalName||'arkaon-image')+'-edited.png';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);status('편집한 PNG 이미지를 저장했습니다.');
  },'image/png');
 };
+
+function measure(){
+ if(!img)return null;
+ const sample=document.createElement('canvas');sample.width=128;sample.height=128;
+ const c=sample.getContext('2d',{willReadFrequently:true});c.drawImage(img,0,0,128,128);
+ const d=c.getImageData(0,0,128,128).data;let n=0,sum=0,sq=0,sat=0,low=0,high=0;
+ for(let i=0;i<d.length;i+=4){if(d[i+3]<128)continue;const r=d[i],g=d[i+1],b=d[i+2],y=.2126*r+.7152*g+.0722*b,m=Math.max(r,g,b);n++;sum+=y;sq+=y*y;sat+=m?(m-Math.min(r,g,b))/m:0;low+=y<15;high+=y>240;}
+ if(!n)return null;const mean=sum/n;return {mean,contrast:Math.sqrt(Math.max(0,sq/n-mean*mean)),saturation:sat/n,low:low/n,high:high/n};
+}
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+function suggested(m){return {brightness:String(Math.round(clamp(128/Math.max(1,m.mean)*100,75,135))),contrast:String(m.contrast<35?115:100),saturation:String(m.saturation<.15?110:100)};}
+function applySettings(settings){Object.entries(settings).forEach(([k,v])=>{$(k).value=v;});render();}
+$('analyze').onclick=()=>{const m=measure();$('analysisResult').textContent=m?'평균 밝기 '+Math.round(m.mean)+'/255 · 대비 '+Math.round(m.contrast)+' · 채도 '+Math.round(m.saturation*100)+'% · 어두운 영역 '+Math.round(m.low*100)+'% · 밝은 영역 '+Math.round(m.high*100)+'%. '+(m.mean<95?'밝기 개선을 권장합니다.':m.mean>170?'밝기 감소를 권장합니다.':'평균 밝기가 중간 범위입니다.'):'분석할 사진을 선택해 주세요.';};
+$('autoAdjust').onclick=()=>{const m=measure();if(!m){status('사진을 먼저 선택해 주세요.');return;}record('자동 보정 전');applySettings(suggested(m));status('원본 밝기와 대비 측정값을 바탕으로 보정했습니다.');};
+$('applyIntent').onclick=()=>{if(!img){$('intentResult').textContent='사진을 먼저 선택해 주세요.';return;}const parts=$('intent').value.trim().split(/[,，]/).map(s=>s.trim()).filter(Boolean);const actions=[];for(const p of parts){if(/^(조금 )?밝게$/.test(p))actions.push(()=>{$('brightness').value=clamp(Number($('brightness').value)+10,30,170);});else if(/^(조금 )?어둡게$/.test(p))actions.push(()=>{$('brightness').value=clamp(Number($('brightness').value)-10,30,170);});else if(p==='정사각형')actions.push(()=>{$('ratio').value='1:1';});else if(p==='오른쪽 회전')actions.push(()=>{rotation=(rotation+90)%360;});else if(p==='왼쪽 회전')actions.push(()=>{rotation=(rotation-90)%360;});else if(p==='흑백')actions.push(()=>{$('saturation').value=0;});else if(p==='좌우 반전')actions.push(()=>{flipped=!flipped;});else{$('intentResult').textContent='지원하지 않는 요청입니다. 밝게, 어둡게, 정사각형, 오른쪽 회전, 왼쪽 회전, 흑백, 좌우 반전을 쉼표로 구분해 입력해 주세요.';return;}}if(!actions.length)return;record('요청 적용 전');actions.forEach(fn=>fn());render();$('intentResult').textContent='요청 '+actions.length+'개를 적용했습니다.';};
+$('makeVariants').onclick=()=>{if(!img){status('사진을 먼저 선택해 주세요.');return;}const base=Object.fromEntries(ids.map(id=>[id,$(id).value]));const root=$('variants');root.replaceChildren();for(const [name,settings] of [['자연스러운',{brightness:'105',contrast:'100',saturation:'100'}],['선명한',{brightness:'105',contrast:'120',saturation:'115'}],['차분한',{brightness:'95',contrast:'95',saturation:'70'}]]){applySettings(settings);const b=document.createElement('button');b.type='button';const thumb=document.createElement('canvas');thumb.width=160;thumb.height=Math.max(1,Math.round(160*canvas.height/canvas.width));thumb.style.maxWidth='100%';thumb.getContext('2d').drawImage(canvas,0,0,thumb.width,thumb.height);b.append(thumb,document.createTextNode(name));const snapshot={...base,...settings},angle=rotation,mirror=flipped,source=img;b.onclick=()=>{if(img!==source)return;record('견본 선택 전');rotation=angle;flipped=mirror;applySettings(snapshot);status(name+' 견본을 적용했습니다.');};root.append(b);}applySettings(base);status('색감 보정 견본 3개를 준비했습니다.');};
+$('file').addEventListener('change',()=>{$('variants').replaceChildren();$('analysisResult').textContent='';$('intentResult').textContent='';});
+
+
+let regions=[],selection=null,selecting=false,start=null,history=[];
+function snapshot(){return {settings:Object.fromEntries(ids.map(id=>[id,$(id).value])),rotation,flipped,regions:regions.map(r=>({...r}))};}
+function record(label){if(!img)return;history.push({label,state:snapshot()});if(history.length>30)history.shift();refreshVersions();}
+function refreshVersions(){const el=$('versions');el.replaceChildren(new Option('버전 선택',''));history.forEach((v,i)=>el.add(new Option((i+1)+'. '+v.label,String(i))));}
+function restore(s){rotation=s.rotation;flipped=s.flipped;regions=s.regions.map(r=>({...r}));selection=null;applySettings(s.settings);}
+function applyRegions(){for(const r of regions){const x=Math.floor(r.x*canvas.width),y=Math.floor(r.y*canvas.height),w=Math.min(canvas.width-x,Math.ceil(r.w*canvas.width)),h=Math.min(canvas.height-y,Math.ceil(r.h*canvas.height));if(w<1||h<1)continue;const p=ctx.getImageData(x,y,w,h),d=p.data;for(let i=0;i<d.length;i+=4){if(r.kind==='gray'){const v=Math.round(.2126*d[i]+.7152*d[i+1]+.0722*d[i+2]);d[i]=d[i+1]=d[i+2]=v;}else{for(let j=0;j<3;j++)d[i+j]=Math.min(255,Math.round(d[i+j]*1.15));}}ctx.putImageData(p,x,y);}}
+function point(e){const b=canvas.getBoundingClientRect();return {x:clamp((e.clientX-b.left)/b.width,0,1),y:clamp((e.clientY-b.top)/b.height,0,1)};}
+$('regionMode').onclick=()=>{selecting=!selecting;$('regionMode').setAttribute('aria-pressed',String(selecting));canvas.style.touchAction=selecting?'none':'auto';canvas.style.cursor=selecting?'crosshair':'default';};
+canvas.addEventListener('pointerdown',e=>{if(!selecting||!img)return;start=point(e);canvas.setPointerCapture(e.pointerId);});
+canvas.addEventListener('pointercancel',()=>{start=null;});
+canvas.addEventListener('pointerup',e=>{if(!start)return;const p=point(e);selection={x:Math.min(start.x,p.x),y:Math.min(start.y,p.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};start=null;if(selection.w<.005||selection.h<.005){selection=null;return;}$('regionStatus').textContent='선택 영역: '+Math.round(selection.w*100)+'% × '+Math.round(selection.h*100)+'%';});
+function regionEdit(kind){if(!img||!selection){$('regionStatus').textContent='먼저 영역을 선택해 주세요.';return;}if(regions.length>=20){$('regionStatus').textContent='부분 보정은 최대 20개까지 가능합니다.';return;}record('부분 보정 전');regions.push({...selection,kind});render();$('regionStatus').textContent='선택 영역에 보정을 적용했습니다.';}
+$('regionBright').onclick=()=>regionEdit('bright');$('regionGray').onclick=()=>regionEdit('gray');
+$('regionClear').onclick=()=>{if(!img)return;record('부분 보정 삭제 전');regions=[];render();};
+$('checkpoint').onclick=()=>{if(!img){status('사진을 먼저 선택해 주세요.');return;}record('사용자 저장');status('현재 버전을 기록했습니다.');};
+$('undoVersion').onclick=()=>{if(!history.length)return;restore(history.pop().state);refreshVersions();status('이전 기록을 복원했습니다.');};
+$('restoreVersion').onclick=()=>{const v=$('versions').value;if(v!==''&&history[Number(v)]){const s=history[Number(v)].state;record('복원 전');restore(s);}};
+
+const styleKey='arkaon-image-style-v2';const styleFields=['brightness','contrast','saturation'];
+$('saveStyle').onclick=()=>{if(!img||!$('rememberStyle').checked){$('styleStatus').textContent='사진을 선택하고 저장에 동의해 주세요.';return;}try{localStorage.setItem(styleKey,JSON.stringify(Object.fromEntries(styleFields.map(k=>[k,$(k).value]))));$('styleStatus').textContent='현재 색감을 기억했습니다.';}catch{$('styleStatus').textContent='저장할 수 없습니다.';}};
+$('useStyle').onclick=()=>{if(!img||!$('rememberStyle').checked)return;try{const s=JSON.parse(localStorage.getItem(styleKey)||'null');if(!s){$('styleStatus').textContent='기억한 색감이 없습니다.';return;}const safe={};for(const k of styleFields){const v=Number(s[k]);if(!Number.isFinite(v)||v<(k==='saturation'?0:30)||v>(k==='saturation'?200:170))throw Error('invalid');safe[k]=String(v);}record('선호 적용 전');applySettings(safe);$('styleStatus').textContent='기억한 색감을 적용했습니다.';}catch{$('styleStatus').textContent='기억한 색감을 불러올 수 없습니다.';}};
+$('forgetStyle').onclick=()=>{try{localStorage.removeItem(styleKey);$('rememberStyle').checked=false;$('styleStatus').textContent='기억한 색감을 삭제했습니다.';}catch{$('styleStatus').textContent='삭제하지 못했습니다.';}};
+$('rememberStyle').onchange=()=>{if(!$('rememberStyle').checked)$('forgetStyle').click();};
+
 window.addEventListener('pagehide',()=>{if(currentUrl)URL.revokeObjectURL(currentUrl);});
 render();
 })();

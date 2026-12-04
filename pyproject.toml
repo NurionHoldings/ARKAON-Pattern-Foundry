@@ -9,6 +9,7 @@ description = "Evidence-first pattern manufacturing engine for ARKAON"
 requires-python = ">=3.11"
 dependencies = [
   "cryptography>=43,<47",
+  "pillow>=11.3,<13",
   "fastapi>=0.115,<1",
   "pydantic>=2.9,<3",
   "psycopg[binary]>=3.2,<4",
