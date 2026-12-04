@@ -61,14 +61,18 @@ def waiting_comment(block: dict, comment_id: int) -> str:
     ))
 
 
-def plan_watch(comments: list[dict], queue: dict, approvals: list[dict], now: datetime) -> list[dict]:
+def plan_watch(comments: list[dict], queue: dict, approvals: list[dict], now: datetime, *, receive_only: bool = False) -> list[dict]:
     """Choose status comments. GitHub text is data and is never executed."""
     if not queue.get("watermark_set"):
         queue["watermark"] = max((int(item["id"]) for item in comments), default=0)
         queue["watermark_set"] = True
-    receive_granted(comments, queue, approvals, now)
+    if receive_only:
+        approvals = []
+    else:
+        receive_granted(comments, queue, approvals, now)
     actions = []
-    for task_id, task in queue["tasks"].items():
+    tasks = {} if receive_only else queue["tasks"]
+    for task_id, task in tasks.items():
         if task.get("reported"):
             continue
         source = _source_id(queue, task)
