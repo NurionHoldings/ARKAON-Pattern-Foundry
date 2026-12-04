@@ -1,0 +1,509 @@
+{
+  "summary": {
+    "ok": true,
+    "active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "ops": [
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      },
+      {
+        "op_name": "Identity",
+        "provider": "CUDAExecutionProvider",
+        "node": "Identity_0_kernel_time"
+      },
+      {
+        "op_name": "MatMul",
+        "provider": "CUDAExecutionProvider",
+        "node": "MatMul_1_kernel_time"
+      }
+    ],
+    "repeats": 30,
+    "elapsed_ms_min": 0.291,
+    "elapsed_ms_max": 5.249,
+    "memory_used_mib_min": 127,
+    "memory_used_mib_max": 127,
+    "numeric_result": [
+      [
+        19.0,
+        22.0
+      ],
+      [
+        43.0,
+        50.0
+      ]
+    ],
+    "profile": "C:\\Users\\NEW\\AppData\\Local\\Temp\\arkaon-cuda-profile\\identity-matmul-profile.json"
+  },
+  "samples": [
+    {
+      "index": 0,
+      "elapsed_ms": 5.249,
+      "memory_before_mib": 117,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 1,
+      "elapsed_ms": 0.303,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 2,
+      "elapsed_ms": 0.304,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 3,
+      "elapsed_ms": 0.308,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 4,
+      "elapsed_ms": 0.311,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 5,
+      "elapsed_ms": 0.315,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 6,
+      "elapsed_ms": 0.318,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 7,
+      "elapsed_ms": 0.352,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 8,
+      "elapsed_ms": 0.307,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 9,
+      "elapsed_ms": 0.305,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 10,
+      "elapsed_ms": 0.307,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 11,
+      "elapsed_ms": 0.311,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 12,
+      "elapsed_ms": 0.292,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 13,
+      "elapsed_ms": 0.303,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 14,
+      "elapsed_ms": 0.304,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 15,
+      "elapsed_ms": 0.323,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 16,
+      "elapsed_ms": 0.303,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 17,
+      "elapsed_ms": 0.308,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 18,
+      "elapsed_ms": 0.302,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 19,
+      "elapsed_ms": 0.301,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 20,
+      "elapsed_ms": 0.319,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 21,
+      "elapsed_ms": 0.303,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 22,
+      "elapsed_ms": 0.304,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 23,
+      "elapsed_ms": 0.294,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 24,
+      "elapsed_ms": 0.297,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 25,
+      "elapsed_ms": 0.313,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 26,
+      "elapsed_ms": 0.291,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 27,
+      "elapsed_ms": 0.308,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 28,
+      "elapsed_ms": 0.296,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    },
+    {
+      "index": 29,
+      "elapsed_ms": 0.303,
+      "memory_before_mib": 127,
+      "memory_after_mib": 127
+    }
+  ]
+}

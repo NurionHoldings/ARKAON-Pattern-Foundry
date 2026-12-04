@@ -1,0 +1,12 @@
+# GPU virtualenv only. Do not install this file into .venv-image-ai.
+# Python 3.11 on Windows. RTX 2080 SUPER, driver 610.88, 8192 MiB.
+# These pins reproduce the CUDA 13 runtime used for the Identity and MatMul profile.
+onnx==1.20.0
+onnxruntime-gpu==1.32.0
+numpy==2.4.6
+protobuf==7.36.2
+nvidia-cublas==13.10.0.20
+nvidia-cudnn-cu13==9.29.0.40
+nvidia-cuda-runtime==13.5.37
+nvidia-cuda-nvrtc==13.5.37
+nvidia-nvjitlink==13.5.37

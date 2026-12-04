@@ -1,0 +1,5162 @@
+[
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 41,
+    "ts": 455725,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "parameter_size": "0",
+      "mem_in_use_peak": "512",
+      "mem_arena_held_delta": "0",
+      "op_name": "Identity",
+      "mem_requested_in_use_delta": "0",
+      "output_size": "16",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_in_use": "512",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "16",
+      "node_index": "0",
+      "mem_bytes_requested_in_use": "32",
+      "mem_in_use_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 4432,
+    "ts": 455773,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "provider": "CUDAExecutionProvider",
+      "mem_in_use_delta": "256",
+      "mem_requested_in_use_delta": "16",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576",
+      "mem_arena_held_delta": "0",
+      "node_index": "1",
+      "mem_bytes_in_use": "768",
+      "output_size": "16",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "op_name": "MatMul",
+      "parameter_size": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "32",
+      "mem_in_use_peak": "768",
+      "mem_bytes_requested_in_use": "48"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 34,
+    "ts": 579047,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_arena_held_delta": "0",
+      "parameter_size": "0",
+      "op_name": "Identity",
+      "mem_requested_in_use_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_peak": "768",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held": "1048576",
+      "mem_in_use_delta": "0",
+      "node_index": "0",
+      "activation_size": "16",
+      "output_size": "16",
+      "mem_bytes_in_use": "512",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "32"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 74,
+    "ts": 579089,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "256",
+      "mem_arena_held": "1048576",
+      "mem_arena_held_delta": "0",
+      "node_index": "1",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_requested_in_use": "48",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "activation_size": "32",
+      "mem_in_use_peak": "768",
+      "parameter_size": "0",
+      "mem_bytes_in_use": "768"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 30,
+    "ts": 686714,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_bytes_requested_in_use": "32",
+      "op_name": "Identity",
+      "mem_bytes_in_use": "512",
+      "mem_requested_in_use_delta": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576",
+      "output_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "16",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "0",
+      "parameter_size": "0",
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768",
+      "provider": "CUDAExecutionProvider",
+      "node_index": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 74,
+    "ts": 686751,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_bytes_requested_in_use": "48",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_size": "16",
+      "mem_in_use_delta": "256",
+      "mem_arena_held": "1048576",
+      "parameter_size": "0",
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "16",
+      "mem_bytes_in_use": "768",
+      "activation_size": "32",
+      "op_name": "MatMul",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held_delta": "0",
+      "node_index": "1"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 777713,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_in_use": "512",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "activation_size": "16",
+      "mem_arena_held_delta": "0",
+      "mem_arena_held": "1048576",
+      "provider": "CUDAExecutionProvider",
+      "mem_requested_in_use_delta": "0",
+      "parameter_size": "0",
+      "mem_in_use_delta": "0",
+      "output_size": "16",
+      "op_name": "Identity",
+      "node_index": "0",
+      "mem_bytes_requested_in_use": "32"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 80,
+    "ts": 777747,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_arena_held": "1048576",
+      "node_index": "1",
+      "mem_bytes_in_use": "768",
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held_delta": "0",
+      "parameter_size": "0",
+      "mem_in_use_delta": "256",
+      "activation_size": "32",
+      "op_name": "MatMul",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "48"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 30,
+    "ts": 870163,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "node_index": "0",
+      "mem_requested_in_use_delta": "0",
+      "mem_in_use_peak": "768",
+      "activation_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "Identity",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_requested_in_use": "32",
+      "output_size": "16",
+      "mem_in_use_delta": "0",
+      "parameter_size": "0",
+      "mem_arena_held_delta": "0",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_in_use": "512",
+      "mem_arena_held": "1048576"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 870200,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "768",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_size": "16",
+      "node_index": "1",
+      "op_name": "MatMul",
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held": "1048576",
+      "mem_arena_held_delta": "0",
+      "provider": "CUDAExecutionProvider",
+      "mem_requested_in_use_delta": "16",
+      "activation_size": "32",
+      "mem_in_use_delta": "256",
+      "parameter_size": "0",
+      "mem_bytes_requested_in_use": "48"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 965295,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_requested_in_use_delta": "0",
+      "parameter_size": "0",
+      "output_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_delta": "0",
+      "mem_in_use_peak": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held_delta": "0",
+      "mem_bytes_requested_in_use": "32",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_in_use": "512",
+      "node_index": "0",
+      "op_name": "Identity",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held": "1048576",
+      "activation_size": "16"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 87,
+    "ts": 965331,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_in_use_delta": "256",
+      "output_size": "16",
+      "node_index": "1",
+      "activation_size": "32",
+      "mem_requested_in_use_delta": "16",
+      "mem_arena_held_delta": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_peak": "768",
+      "mem_arena_held": "1048576",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "768",
+      "parameter_size": "0",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_requested_in_use": "48"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 1069200,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "16",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "parameter_size": "0",
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768",
+      "node_index": "0",
+      "op_name": "Identity",
+      "output_size": "16",
+      "mem_arena_held": "1048576",
+      "mem_bytes_in_use": "512",
+      "mem_bytes_requested_in_use": "32",
+      "mem_requested_in_use_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 1069235,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held_delta": "0",
+      "mem_requested_in_use_delta": "16",
+      "parameter_size": "0",
+      "mem_arena_held": "1048576",
+      "mem_bytes_in_use": "768",
+      "activation_size": "32",
+      "mem_in_use_delta": "256",
+      "mem_bytes_requested_in_use": "48",
+      "provider": "CUDAExecutionProvider",
+      "mem_in_use_peak": "768",
+      "node_index": "1",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "output_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 62,
+    "ts": 1160659,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "output_size": "16",
+      "node_index": "0",
+      "provider": "CUDAExecutionProvider",
+      "op_name": "Identity",
+      "mem_bytes_requested_in_use": "32",
+      "activation_size": "16",
+      "mem_bytes_in_use": "512",
+      "mem_arena_held_delta": "0",
+      "mem_arena_held": "1048576",
+      "mem_in_use_peak": "768",
+      "mem_in_use_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "0",
+      "parameter_size": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      }
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 72,
+    "ts": 1160726,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "parameter_size": "0",
+      "mem_bytes_in_use": "768",
+      "node_index": "1",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "mem_requested_in_use_delta": "16",
+      "mem_arena_held": "1048576",
+      "mem_bytes_requested_in_use": "48",
+      "output_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "activation_size": "32",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "256",
+      "mem_arena_held_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 1265882,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_requested_in_use_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "0",
+      "mem_arena_held_delta": "0",
+      "mem_arena_held": "1048576",
+      "node_index": "0",
+      "op_name": "Identity",
+      "mem_in_use_peak": "768",
+      "parameter_size": "0",
+      "activation_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_requested_in_use": "32",
+      "mem_bytes_in_use": "512",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_size": "16"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 80,
+    "ts": 1265916,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_requested_in_use_delta": "16",
+      "mem_arena_held": "1048576",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_in_use": "768",
+      "parameter_size": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "mem_arena_held_delta": "0",
+      "output_size": "16",
+      "activation_size": "32",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_requested_in_use": "48",
+      "mem_in_use_delta": "256",
+      "node_index": "1",
+      "mem_in_use_peak": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 31,
+    "ts": 1373307,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "node_index": "0",
+      "parameter_size": "0",
+      "output_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "activation_size": "16",
+      "mem_arena_held_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "mem_in_use_delta": "0",
+      "provider": "CUDAExecutionProvider",
+      "op_name": "Identity",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "0",
+      "mem_bytes_in_use": "512",
+      "mem_arena_held": "1048576"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 1373343,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_peak": "768",
+      "mem_in_use_delta": "256",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "32",
+      "mem_arena_held_delta": "0",
+      "mem_bytes_requested_in_use": "48",
+      "node_index": "1",
+      "mem_bytes_in_use": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider",
+      "op_name": "MatMul",
+      "parameter_size": "0",
+      "mem_arena_held": "1048576",
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 28,
+    "ts": 1493661,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "node_index": "0",
+      "activation_size": "16",
+      "op_name": "Identity",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_requested_in_use_delta": "0",
+      "mem_bytes_requested_in_use": "32",
+      "mem_in_use_delta": "0",
+      "parameter_size": "0",
+      "output_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held_delta": "0",
+      "mem_bytes_in_use": "512",
+      "mem_in_use_peak": "768",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 80,
+    "ts": 1493697,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_delta": "256",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_requested_in_use": "48",
+      "activation_size": "32",
+      "mem_arena_held": "1048576",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_peak": "768",
+      "mem_requested_in_use_delta": "16",
+      "mem_arena_held_delta": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "768",
+      "output_size": "16",
+      "op_name": "MatMul",
+      "node_index": "1",
+      "parameter_size": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 1585763,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "parameter_size": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "16",
+      "mem_requested_in_use_delta": "0",
+      "output_size": "16",
+      "mem_bytes_in_use": "512",
+      "mem_in_use_peak": "768",
+      "mem_arena_held": "1048576",
+      "mem_in_use_delta": "0",
+      "op_name": "Identity",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "node_index": "0",
+      "mem_bytes_requested_in_use": "32",
+      "mem_arena_held_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 1585798,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "256",
+      "mem_bytes_in_use": "768",
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "16",
+      "node_index": "1",
+      "op_name": "MatMul",
+      "parameter_size": "0",
+      "mem_bytes_requested_in_use": "48",
+      "mem_in_use_peak": "768",
+      "output_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held_delta": "0",
+      "activation_size": "32"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 1707108,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "op_name": "Identity",
+      "mem_requested_in_use_delta": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "512",
+      "mem_arena_held": "1048576",
+      "activation_size": "16",
+      "parameter_size": "0",
+      "output_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "provider": "CUDAExecutionProvider",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "node_index": "0",
+      "mem_in_use_delta": "0",
+      "mem_arena_held_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      }
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 72,
+    "ts": 1707142,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "activation_size": "32",
+      "mem_bytes_requested_in_use": "48",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "output_size": "16",
+      "mem_in_use_peak": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "768",
+      "node_index": "1",
+      "provider": "CUDAExecutionProvider",
+      "mem_in_use_delta": "256",
+      "mem_arena_held_delta": "0",
+      "op_name": "MatMul",
+      "mem_requested_in_use_delta": "16",
+      "parameter_size": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 1812911,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "activation_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "32",
+      "mem_in_use_peak": "768",
+      "output_size": "16",
+      "parameter_size": "0",
+      "mem_requested_in_use_delta": "0",
+      "mem_arena_held": "1048576",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_in_use": "512",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "node_index": "0",
+      "op_name": "Identity",
+      "mem_in_use_delta": "0",
+      "mem_arena_held_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 77,
+    "ts": 1812946,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_arena_held": "1048576",
+      "mem_bytes_in_use": "768",
+      "provider": "CUDAExecutionProvider",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "output_size": "16",
+      "mem_in_use_delta": "256",
+      "parameter_size": "0",
+      "activation_size": "32",
+      "node_index": "1",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "48",
+      "mem_requested_in_use_delta": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 1934480,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held": "1048576",
+      "op_name": "Identity",
+      "mem_arena_held_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "16",
+      "node_index": "0",
+      "output_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "mem_in_use_peak": "768",
+      "provider": "CUDAExecutionProvider",
+      "mem_in_use_delta": "0",
+      "parameter_size": "0",
+      "mem_requested_in_use_delta": "0",
+      "mem_bytes_in_use": "512"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 79,
+    "ts": 1934515,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "mem_arena_held_delta": "0",
+      "node_index": "1",
+      "parameter_size": "0",
+      "op_name": "MatMul",
+      "mem_in_use_delta": "256",
+      "mem_bytes_requested_in_use": "48",
+      "mem_arena_held": "1048576",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "32",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "768"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 30,
+    "ts": 2056554,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "0",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_requested_in_use": "32",
+      "output_size": "16",
+      "op_name": "Identity",
+      "mem_in_use_peak": "768",
+      "mem_arena_held": "1048576",
+      "activation_size": "16",
+      "mem_bytes_in_use": "512",
+      "mem_arena_held_delta": "0",
+      "parameter_size": "0",
+      "node_index": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 79,
+    "ts": 2056589,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "op_name": "MatMul",
+      "mem_arena_held_delta": "0",
+      "parameter_size": "0",
+      "mem_bytes_in_use": "768",
+      "provider": "CUDAExecutionProvider",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "48",
+      "mem_in_use_peak": "768",
+      "output_size": "16",
+      "mem_requested_in_use_delta": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "node_index": "1",
+      "mem_in_use_delta": "256",
+      "activation_size": "32"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 2163190,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "activation_size": "16",
+      "mem_bytes_in_use": "512",
+      "parameter_size": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "node_index": "0",
+      "mem_in_use_peak": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held_delta": "0",
+      "mem_in_use_delta": "0",
+      "mem_requested_in_use_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_requested_in_use": "32",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held": "1048576",
+      "output_size": "16",
+      "op_name": "Identity"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 2163224,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_requested_in_use_delta": "16",
+      "mem_bytes_in_use": "768",
+      "node_index": "1",
+      "output_size": "16",
+      "op_name": "MatMul",
+      "mem_bytes_requested_in_use": "48",
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768",
+      "mem_arena_held": "1048576",
+      "mem_in_use_delta": "256",
+      "provider": "CUDAExecutionProvider",
+      "parameter_size": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "32"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 31,
+    "ts": 2255142,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_in_use_delta": "0",
+      "mem_bytes_in_use": "512",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held_delta": "0",
+      "mem_requested_in_use_delta": "0",
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "node_index": "0",
+      "mem_bytes_requested_in_use": "32",
+      "output_size": "16",
+      "op_name": "Identity",
+      "mem_arena_held": "1048576",
+      "activation_size": "16",
+      "parameter_size": "0",
+      "provider": "CUDAExecutionProvider"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 79,
+    "ts": 2255178,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "output_size": "16",
+      "mem_arena_held": "1048576",
+      "activation_size": "32",
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held_delta": "0",
+      "mem_bytes_requested_in_use": "48",
+      "provider": "CUDAExecutionProvider",
+      "op_name": "MatMul",
+      "mem_bytes_in_use": "768",
+      "mem_requested_in_use_delta": "16",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_delta": "256",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "parameter_size": "0",
+      "node_index": "1"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 2360084,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_bytes_in_use": "512",
+      "mem_in_use_peak": "768",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "node_index": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held_delta": "0",
+      "mem_bytes_requested_in_use": "32",
+      "op_name": "Identity",
+      "mem_requested_in_use_delta": "0",
+      "mem_in_use_delta": "0",
+      "activation_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "parameter_size": "0",
+      "output_size": "16"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 77,
+    "ts": 2360118,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "parameter_size": "0",
+      "mem_bytes_requested_in_use": "48",
+      "mem_bytes_in_use": "768",
+      "mem_arena_held": "1048576",
+      "node_index": "1",
+      "op_name": "MatMul",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider",
+      "mem_requested_in_use_delta": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "mem_in_use_delta": "256",
+      "mem_arena_held_delta": "0",
+      "activation_size": "32",
+      "output_size": "16"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 2466125,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "output_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "op_name": "Identity",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held": "1048576",
+      "mem_arena_held_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "0",
+      "mem_in_use_peak": "768",
+      "provider": "CUDAExecutionProvider",
+      "parameter_size": "0",
+      "activation_size": "16",
+      "mem_in_use_delta": "0",
+      "node_index": "0",
+      "mem_bytes_in_use": "512"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 2466159,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "node_index": "1",
+      "parameter_size": "0",
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "48",
+      "output_size": "16",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_in_use": "768",
+      "mem_in_use_delta": "256",
+      "mem_requested_in_use_delta": "16",
+      "mem_in_use_peak": "768",
+      "activation_size": "32",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "op_name": "MatMul",
+      "mem_arena_held_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 31,
+    "ts": 2557252,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "activation_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "mem_arena_held": "1048576",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "parameter_size": "0",
+      "mem_arena_held_delta": "0",
+      "node_index": "0",
+      "mem_in_use_peak": "768",
+      "op_name": "Identity",
+      "provider": "CUDAExecutionProvider",
+      "output_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "512",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_delta": "0",
+      "mem_requested_in_use_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 76,
+    "ts": 2557289,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_in_use_delta": "256",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "node_index": "1",
+      "parameter_size": "0",
+      "mem_bytes_in_use": "768",
+      "output_size": "16",
+      "mem_arena_held_delta": "0",
+      "mem_bytes_requested_in_use": "48",
+      "mem_requested_in_use_delta": "16",
+      "activation_size": "32",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held": "1048576",
+      "provider": "CUDAExecutionProvider"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 2678046,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "0",
+      "mem_arena_held_delta": "0",
+      "node_index": "0",
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "16",
+      "mem_in_use_peak": "768",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "512",
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_size": "16",
+      "op_name": "Identity",
+      "mem_requested_in_use_delta": "0",
+      "parameter_size": "0",
+      "mem_bytes_requested_in_use": "32"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 78,
+    "ts": 2678081,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_in_use_peak": "768",
+      "parameter_size": "0",
+      "output_size": "16",
+      "node_index": "1",
+      "activation_size": "32",
+      "mem_arena_held_delta": "0",
+      "mem_requested_in_use_delta": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "48",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held": "1048576",
+      "mem_in_use_delta": "256",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "op_name": "MatMul",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "768"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 2799238,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "0",
+      "node_index": "0",
+      "op_name": "Identity",
+      "parameter_size": "0",
+      "output_size": "16",
+      "mem_bytes_in_use": "512",
+      "mem_arena_held": "1048576",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_peak": "768",
+      "activation_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "mem_arena_held_delta": "0",
+      "mem_in_use_delta": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 79,
+    "ts": 2799273,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "node_index": "1",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "32",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "parameter_size": "0",
+      "mem_bytes_in_use": "768",
+      "mem_in_use_delta": "256",
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "mem_in_use_peak": "768",
+      "mem_bytes_requested_in_use": "48",
+      "mem_arena_held_delta": "0",
+      "provider": "CUDAExecutionProvider",
+      "op_name": "MatMul"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 2921302,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_requested_in_use_delta": "0",
+      "activation_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "parameter_size": "0",
+      "op_name": "Identity",
+      "output_size": "16",
+      "mem_arena_held": "1048576",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768",
+      "node_index": "0",
+      "mem_bytes_in_use": "512",
+      "mem_in_use_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 72,
+    "ts": 2921343,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_bytes_in_use": "768",
+      "mem_arena_held_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "parameter_size": "0",
+      "output_size": "16",
+      "mem_arena_held": "1048576",
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "32",
+      "node_index": "1",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "mem_in_use_peak": "768",
+      "mem_in_use_delta": "256",
+      "mem_bytes_requested_in_use": "48",
+      "mem_requested_in_use_delta": "16",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 3028428,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "parameter_size": "0",
+      "mem_in_use_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "16",
+      "mem_bytes_requested_in_use": "32",
+      "mem_requested_in_use_delta": "0",
+      "output_size": "16",
+      "op_name": "Identity",
+      "mem_bytes_in_use": "512",
+      "node_index": "0",
+      "mem_in_use_peak": "768",
+      "mem_arena_held_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 75,
+    "ts": 3028462,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "provider": "CUDAExecutionProvider",
+      "activation_size": "32",
+      "mem_arena_held": "1048576",
+      "mem_requested_in_use_delta": "16",
+      "mem_in_use_peak": "768",
+      "output_size": "16",
+      "parameter_size": "0",
+      "mem_bytes_requested_in_use": "48",
+      "mem_bytes_in_use": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "node_index": "1",
+      "mem_arena_held_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_in_use_delta": "256",
+      "op_name": "MatMul"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 31,
+    "ts": 3135316,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "mem_requested_in_use_delta": "0",
+      "mem_arena_held": "1048576",
+      "mem_in_use_peak": "768",
+      "activation_size": "16",
+      "mem_in_use_delta": "0",
+      "output_size": "16",
+      "mem_arena_held_delta": "0",
+      "mem_bytes_in_use": "512",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "node_index": "0",
+      "op_name": "Identity",
+      "parameter_size": "0",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_requested_in_use": "32",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 82,
+    "ts": 3135353,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "mem_requested_in_use_delta": "16",
+      "parameter_size": "0",
+      "mem_in_use_delta": "256",
+      "mem_bytes_in_use": "768",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "output_size": "16",
+      "activation_size": "32",
+      "mem_bytes_requested_in_use": "48",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held": "1048576",
+      "node_index": "1"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 29,
+    "ts": 3241123,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "activation_size": "16",
+      "mem_in_use_delta": "0",
+      "output_size": "16",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "Identity",
+      "mem_bytes_requested_in_use": "32",
+      "node_index": "0",
+      "mem_in_use_peak": "768",
+      "mem_requested_in_use_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_arena_held_delta": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider",
+      "parameter_size": "0",
+      "mem_bytes_in_use": "512",
+      "mem_arena_held": "1048576"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 72,
+    "ts": 3241157,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_arena_held_delta": "0",
+      "mem_in_use_peak": "768",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "activation_size": "32",
+      "node_index": "1",
+      "mem_bytes_requested_in_use": "48",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held": "1048576",
+      "mem_bytes_in_use": "768",
+      "parameter_size": "0",
+      "op_name": "MatMul",
+      "mem_in_use_delta": "256",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 30,
+    "ts": 3363160,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "provider": "CUDAExecutionProvider",
+      "output_size": "16",
+      "op_name": "Identity",
+      "mem_in_use_delta": "0",
+      "mem_arena_held_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_requested_in_use_delta": "0",
+      "node_index": "0",
+      "mem_arena_held": "1048576",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "parameter_size": "0",
+      "activation_size": "16",
+      "mem_in_use_peak": "768",
+      "mem_bytes_requested_in_use": "32",
+      "mem_bytes_in_use": "512"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 75,
+    "ts": 3363195,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "activation_size": "32",
+      "provider": "CUDAExecutionProvider",
+      "mem_bytes_in_use": "768",
+      "mem_arena_held": "1048576",
+      "node_index": "1",
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "parameter_size": "0",
+      "mem_bytes_requested_in_use": "48",
+      "mem_arena_held_delta": "0",
+      "op_name": "MatMul",
+      "mem_in_use_peak": "768",
+      "mem_in_use_delta": "256",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 31,
+    "ts": 3483918,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "output_size": "16",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_peak": "768",
+      "mem_bytes_requested_in_use": "32",
+      "mem_arena_held": "1048576",
+      "op_name": "Identity",
+      "mem_requested_in_use_delta": "0",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "512",
+      "node_index": "0",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "activation_size": "16",
+      "mem_arena_held_delta": "0",
+      "parameter_size": "0",
+      "mem_in_use_delta": "0",
+      "provider": "CUDAExecutionProvider"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 74,
+    "ts": 3483955,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "activation_size": "32",
+      "mem_arena_held": "1048576",
+      "parameter_size": "0",
+      "mem_in_use_delta": "256",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_in_use": "768",
+      "mem_in_use_peak": "768",
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "op_name": "MatMul",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "node_index": "1",
+      "output_size": "16",
+      "mem_requested_in_use_delta": "16",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held_delta": "0",
+      "mem_bytes_requested_in_use": "48"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 33,
+    "ts": 3591336,
+    "ph": "X",
+    "name": "Identity_0_kernel_time",
+    "args": {
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_in_use": "512",
+      "output_size": "16",
+      "activation_size": "16",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_bytes_requested_in_use": "32",
+      "mem_in_use_peak": "768",
+      "parameter_size": "0",
+      "node_index": "0",
+      "mem_requested_in_use_delta": "0",
+      "mem_arena_held": "1048576",
+      "op_name": "Identity",
+      "provider": "CUDAExecutionProvider",
+      "mem_arena_held_delta": "0",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_in_use_delta": "0"
+    }
+  },
+  {
+    "cat": "Node",
+    "pid": 12032,
+    "tid": 17368,
+    "dur": 77,
+    "ts": 3591374,
+    "ph": "X",
+    "name": "MatMul_1_kernel_time",
+    "args": {
+      "mem_arena_held": "1048576",
+      "output_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "input_type_shape": [
+        {
+          "float": [
+            2,
+            2
+          ]
+        },
+        {
+          "float": [
+            2,
+            2
+          ]
+        }
+      ],
+      "mem_arena_held_delta": "0",
+      "parameter_size": "0",
+      "provider": "CUDAExecutionProvider",
+      "thread_scheduling_stats": {
+        "main_thread": {
+          "thread_pool_name": "session-1-intra-op",
+          "thread_id": "17368",
+          "block_size": [],
+          "core": -1,
+          "Distribution": 0,
+          "DistributionEnqueue": 0,
+          "Run": 0,
+          "Wait": 0,
+          "WaitRevoke": 0
+        },
+        "sub_threads": {
+          "22348": {
+            "num_run": 0,
+            "core": -1
+          },
+          "17324": {
+            "num_run": 0,
+            "core": -1
+          },
+          "22376": {
+            "num_run": 0,
+            "core": -1
+          },
+          "492": {
+            "num_run": 0,
+            "core": -1
+          },
+          "20000": {
+            "num_run": 0,
+            "core": -1
+          },
+          "468": {
+            "num_run": 0,
+            "core": -1
+          },
+          "9460": {
+            "num_run": 0,
+            "core": -1
+          }
+        }
+      },
+      "mem_bytes_in_use": "768",
+      "mem_requested_in_use_delta": "16",
+      "output_size": "16",
+      "mem_bytes_requested_in_use": "48",
+      "activation_size": "32",
+      "node_index": "1",
+      "mem_in_use_delta": "256",
+      "mem_in_use_peak": "768",
+      "op_name": "MatMul"
+    }
+  }
+]
