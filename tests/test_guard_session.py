@@ -31,6 +31,13 @@ class GuardSessionTests(unittest.TestCase):
         self.assertEqual(restored["original_sha256"], sha256(image).hexdigest())
         self.assertEqual(session.failures()[0]["reason"], "center")
         self.assertIsNone(session.failures()[0]["model"])
+        restored_bytes = session.restore(preview["job_id"])["original_png"]
+        self.assertEqual(restored_bytes, image)
+        self.assertNotEqual(restored_bytes, image + b"changed")
+        limited = GuardSession(max_jobs=1)
+        limited.preview(image, summary)
+        with self.assertRaises(ValueError):
+            limited.preview(image, summary)
 
 
 if __name__ == "__main__":

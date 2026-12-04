@@ -6,14 +6,23 @@ from uuid import uuid4
 
 
 class GuardSession:
-    def __init__(self) -> None:
+    def __init__(self, max_jobs: int = 8) -> None:
+        self.max_jobs = max_jobs
         self.jobs: dict[str, dict] = {}
         self.failure_rows: list[dict] = []
 
     def preview(self, image: bytes, summary: dict) -> dict:
+        if len(self.jobs) >= self.max_jobs:
+            raise ValueError("session limit")
         job_id = uuid4().hex
         original = sha256(image).hexdigest()
-        self.jobs[job_id] = {"status": "preview", "original_sha256": original, "cancelled": False}
+        self.jobs[job_id] = {
+            "status": "preview",
+            "original_sha256": original,
+            "original": bytes(image),
+            "cancelled": False,
+            "source_was_replaced": False,
+        }
         return {
             "job_id": job_id,
             "engine": "rule",
@@ -57,7 +66,13 @@ class GuardSession:
         if job is None:
             raise KeyError("job not found")
         job["status"] = "restored"
-        return {"restored": True, "original_sha256": job["original_sha256"], "changed": False}
+        return {
+            "restored": True,
+            "original_sha256": job["original_sha256"],
+            "original_png": job["original"],
+            "changed": False,
+            "source_was_replaced": False,
+        }
 
     def failures(self) -> list[dict]:
         return list(self.failure_rows)

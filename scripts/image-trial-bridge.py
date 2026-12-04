@@ -32,7 +32,6 @@ TOKEN_PATH, JOB_PATH = trial_paths(PORT, STATE)
 TOKEN = ""
 EVOLUTION = QualityEvolution()
 GUARD = GuardSession()
-PREVIEW_PATHS = {"/capabilities", "/preview", "/guard/stop", "/guard/cancel", "/guard/restore", "/guard/failures"}
 
 
 def append_job(job: dict) -> None:
@@ -63,9 +62,6 @@ class Handler(BaseHTTPRequestHandler):
         if not origin and self.client_address[0] != "127.0.0.1":
             self._send(403, b'{"error":"origin"}', "application/json")
             return False
-        preview_only = os.environ.get("ARKAON_IMAGE_PREVIEW_ONLY") == "1" and self.path in PREVIEW_PATHS
-        if preview_only:
-            return True
         if self.headers.get("X-Arkaon-Local-Token") != TOKEN:
             self._send(401, b'{"error":"token"}', "application/json")
             return False

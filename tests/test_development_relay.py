@@ -1,10 +1,39 @@
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from apf.development_executor import run_task
 from apf.development_ledger import advance
-from apf.development_relay import RelayError, bind_approval, ingest, load_queue, parse_blocks, save_queue, stop
+from apf.development_relay import (
+    RelayError,
+    bind_approval,
+    grant,
+    ingest,
+    load_queue,
+    locked_update,
+    parse_blocks,
+    save_queue,
+    stop,
+)
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+LATER = (NOW + timedelta(hours=2)).isoformat()
+
+
+def local(body, comment_id, task_id="ledger-002", branch="feat/image-quality-guard"):
+    approval = bind_approval(
+        task_id=task_id,
+        comment_id=comment_id,
+        body=body,
+        repository="NurionHoldings/ARKAON-Pattern-Foundry",
+        branch=branch,
+        expires_at=LATER,
+    )
+    grants = set()
+    grant(grants, approval)
+    return approval, grants
 
 
 BODY = "\n".join((
@@ -31,7 +60,8 @@ class DevelopmentRelayTests(unittest.TestCase):
         self.assertEqual([item["task_id"] for item in blocks], ["ledger-001", "ledger-002"])
         self.assertNotIn("powershell", json_text(blocks))
         queue = load_queue(Path("missing-relay-queue.json"))
-        events = ingest([comment()], queue, operator_approved=True)
+        approval, grants = local(BODY, 7408022645)
+        events = ingest([comment()], queue, approval=approval, now=NOW, grants=grants)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["task_id"], "ledger-002")
         self.assertEqual(events[0]["state"], "TASK_REQUEST")
@@ -39,35 +69,40 @@ class DevelopmentRelayTests(unittest.TestCase):
         self.assertEqual(queue["history"][0]["observed_state"], "REVIEW")
         accepted = advance(events[0], "TASK_ACCEPTED")
         self.assertEqual(accepted["state"], "TASK_ACCEPTED")
-        again = ingest([comment()], queue, operator_approved=True)
+        again = ingest([comment()], queue, approval=approval, now=NOW, grants=grants)
         self.assertEqual(again, [])
         self.assertEqual(len(queue["tasks"]), 1)
 
     def test_restart_keeps_seen_comments(self):
         queue = load_queue(Path("missing-relay-queue.json"))
-        ingest([comment()], queue, operator_approved=True)
+        approval, grants = local(BODY, 7408022645)
+        ingest([comment()], queue, approval=approval, now=NOW, grants=grants)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "queue.json"
             save_queue(path, queue)
             restored = load_queue(path)
-        self.assertEqual(ingest([comment()], restored, operator_approved=True), [])
+        self.assertEqual(ingest([comment()], restored, approval=approval, now=NOW, grants=grants), [])
         self.assertIn("ledger-002", restored["tasks"])
 
     def test_rejects_unapproved_author_branch_agent_and_stop(self):
         queue = load_queue(Path("missing-relay-queue.json"))
         with self.assertRaises(RelayError):
-            ingest([comment()], queue, operator_approved=False)
-        ingest([comment(author="other-person")], queue, operator_approved=True)
+            ingest([comment()], queue)
+        approval, grants = local(BODY, 7408022645)
+        ingest([comment(author="other-person")], queue, approval=approval, now=NOW, grants=grants)
         self.assertEqual(queue["failures"][-1]["reason"], "author is not allowed")
         main_branch = BODY.replace("feat/image-quality-guard", "main")
-        ingest([comment(comment_id=2, body=main_branch)], queue, operator_approved=True)
+        main_approval, main_grants = local(main_branch, 2)
+        ingest([comment(comment_id=2, body=main_branch)], queue, approval=main_approval, now=NOW, grants=main_grants)
         self.assertEqual(queue["failures"][-1]["reason"], "branch is not allowed")
         self.assertNotIn("ledger-002", queue["tasks"])
         agent = BODY.replace("cursor_auto_execute: false", "cursor_auto_execute: true")
-        ingest([comment(comment_id=3, body=agent)], queue, operator_approved=True)
+        agent_approval, agent_grants = local(agent, 3)
+        ingest([comment(comment_id=3, body=agent)], queue, approval=agent_approval, now=NOW, grants=agent_grants)
         self.assertIn("cannot start Cursor", queue["failures"][-1]["reason"])
         stop(queue)
-        ingest([comment(comment_id=4)], queue, operator_approved=True)
+        stop_approval, stop_grants = local(BODY, 4)
+        ingest([comment(comment_id=4)], queue, approval=stop_approval, now=NOW, grants=stop_grants)
         self.assertEqual(queue["failures"][-1]["reason"], "emergency stop")
         source = Path(__file__).resolve().parents[1].joinpath("src", "apf", "development_relay.py").read_text(encoding="utf-8")
         self.assertNotIn("subprocess", source)
@@ -93,23 +128,30 @@ class DevelopmentRelayTests(unittest.TestCase):
             expires_at=later,
         )
         queue = load_queue(Path("missing-relay-queue.json"))
+        grants = set()
+        grant(grants, approval)
         with self.assertRaises(RelayError):
-            ingest([comment(91, body)], queue, operator_approved=False)
-        events = ingest([comment(91, body)], queue, approval=approval, now=now)
+            ingest([comment(91, body)], queue)
+        forged = load_queue(Path("missing-relay-queue.json"))
+        ingest([comment(91, body)], forged, approval=approval, now=now, grants=set())
+        self.assertEqual(forged["failures"][-1]["reason"], "approval is not in the local store")
+        self.assertEqual(forged["seen_comments"], [])
+        events = ingest([comment(91, body)], queue, approval=approval, now=now, grants=grants)
         self.assertEqual(events[0]["task_id"], "ledger-003")
         self.assertEqual(events[0]["role_label"], "operator")
         self.assertIs(events[0]["cursor_auto_execute"], False)
         replay = dict(queue)
         replay["seen_comments"] = []
-        ingest([comment(91, body)], replay, approval=approval, now=now)
+        ingest([comment(91, body)], replay, approval=approval, now=now, grants=grants)
         self.assertEqual(replay["failures"][-1]["reason"], "approval already used")
         tampered = dict(approval)
         tampered["digest"] = "0" * 64
         changed = load_queue(Path("missing-relay-queue.json"))
-        ingest([comment(91, body)], changed, approval=tampered, now=now)
+        ingest([comment(91, body)], changed, approval=tampered, now=now, grants=grants)
+        self.assertEqual(changed["seen_comments"], [])
         self.assertEqual(changed["failures"][-1]["reason"], "approval changed")
         edited = load_queue(Path("missing-relay-queue.json"))
-        ingest([comment(91, body + "\nextra")], edited, approval=approval, now=now)
+        ingest([comment(91, body + "\nextra")], edited, approval=approval, now=now, grants=grants)
         self.assertEqual(edited["failures"][-1]["reason"], "approval body changed")
         stale = bind_approval(
             task_id="ledger-003", comment_id=91, body=body,
@@ -118,7 +160,7 @@ class DevelopmentRelayTests(unittest.TestCase):
             expires_at=(now - timedelta(minutes=1)).isoformat(),
         )
         expired = load_queue(Path("missing-relay-queue.json"))
-        ingest([comment(91, body)], expired, approval=stale, now=now)
+        ingest([comment(91, body)], expired, approval=stale, now=now, grants=set())
         self.assertEqual(expired["failures"][-1]["reason"], "approval expired")
         moved = bind_approval(
             task_id="ledger-004", comment_id=91, body=body,
@@ -127,13 +169,76 @@ class DevelopmentRelayTests(unittest.TestCase):
             expires_at=later,
         )
         other_task = load_queue(Path("missing-relay-queue.json"))
-        ingest([comment(91, body)], other_task, approval=moved, now=now)
+        moved_grants = set()
+        grant(moved_grants, moved)
+        ingest([comment(91, body)], other_task, approval=moved, now=now, grants=moved_grants)
         self.assertEqual(other_task["failures"][-1]["reason"], "approval task changed")
         self.assertNotIn("ledger-003", other_task["tasks"])
         outsider = load_queue(Path("missing-relay-queue.json"))
-        ingest([comment(94, body, author="other-person")], outsider, approval=approval, now=now)
+        outsider_approval, outsider_grants = local(body, 94, task_id="ledger-003")
+        ingest([comment(94, body, author="other-person")], outsider, approval=outsider_approval, now=now, grants=outsider_grants)
         self.assertEqual(outsider["failures"][-1]["reason"], "author is not allowed")
         self.assertNotIn("ledger-003", outsider["tasks"])
+
+    def test_empty_branch_and_duplicate_fields_are_rejected(self):
+        missing = "\n".join((
+            "state: TASK_REQUEST",
+            "task_id: ledger-004",
+            "repository: NurionHoldings/ARKAON-Pattern-Foundry",
+            "cursor_auto_execute: false",
+        ))
+        approval, grants = local(missing, 11, task_id="ledger-004", branch="feat/image-quality-guard")
+        queue = load_queue(Path("missing-relay-queue.json"))
+        ingest([comment(11, missing)], queue, approval=approval, now=NOW, grants=grants)
+        self.assertEqual(queue["failures"][-1]["reason"], "branch is not allowed")
+        self.assertNotIn("ledger-004", queue["tasks"])
+        duplicated = missing + "\nbranch: feat/image-quality-guard\ntask_id: ledger-004"
+        dup_approval, dup_grants = local(duplicated, 12, task_id="ledger-004")
+        dup_queue = load_queue(Path("missing-relay-queue.json"))
+        ingest([comment(12, duplicated)], dup_queue, approval=dup_approval, now=NOW, grants=dup_grants)
+        self.assertEqual(dup_queue["failures"][-1]["reason"], "duplicate field")
+        self.assertNotIn("ledger-004", dup_queue["tasks"])
+
+    def test_locked_updates_keep_every_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.json"
+
+            def add(item):
+                def change(queue):
+                    queue["history"].append({"comment_id": item, "task_id": "ledger-004", "observed_state": "REVIEW"})
+                locked_update(path, change)
+
+            threads = [threading.Thread(target=add, args=(item,)) for item in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(len(load_queue(path)["history"]), 8)
+            self.assertFalse(path.with_suffix(".lock").exists())
+
+    def test_mock_worker_reports_result_and_stop_without_cursor(self):
+        body = "\n".join((
+            "state: TASK_REQUEST",
+            "task_id: ledger-004",
+            "repository: NurionHoldings/ARKAON-Pattern-Foundry",
+            "branch: feat/image-quality-guard",
+            "cursor_auto_execute: false",
+        ))
+        approval, grants = local(body, 21, task_id="ledger-004")
+        queue = load_queue(Path("missing-relay-queue.json"))
+        events = ingest([comment(21, body)], queue, approval=approval, now=NOW, grants=grants)
+        result = run_task(queue, events[0]["task_id"])
+        self.assertEqual(result["status"], "result")
+        self.assertFalse(result["cursor_called"])
+        self.assertIn("cursor_auto_execute: false", result["comment"])
+        self.assertNotIn("powershell", result["comment"])
+        stop(queue)
+        stopped = run_task(queue, events[0]["task_id"])
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertFalse(stopped["cursor_called"])
+        source = Path(__file__).resolve().parents[1].joinpath("src", "apf", "development_executor.py").read_text(encoding="utf-8")
+        self.assertNotIn("subprocess", source)
+        self.assertNotIn("os.system", source)
 
 
 def json_text(blocks):

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
-from apf.development_ledger import REPOSITORIES, LedgerError, validate
+from apf.development_ledger import LedgerError, validate
 
 ALLOWED_AUTHORS = frozenset({"NurionHoldings"})
 ALLOWED_BRANCHES = {
@@ -108,6 +110,7 @@ def parse_blocks(body: str) -> list[dict]:
         if current is None:
             continue
         if key in current:
+            current["_duplicate"] = True
             continue
         current[key] = value.strip()
     if current:
@@ -141,16 +144,54 @@ def _document(block: dict) -> tuple[dict, str]:
     return validate(document), observed
 
 
-def ingest(comments: list[dict], queue: dict, *, operator_approved: bool = False, approval: dict | None = None, now: datetime | None = None) -> list[dict]:
-    """Record new task requests. A comment cannot change an existing task or start Cursor."""
-    if approval is None and operator_approved is not True:
+def grant(store: set[str], approval: dict) -> str:
+    """Record a local approval. A GitHub comment cannot call this."""
+    digest = str(approval.get("digest") or "")
+    if len(digest) != 64:
+        raise RelayError("approval is not in the local store")
+    store.add(digest)
+    return digest
+
+
+def locked_update(path: Path, change) -> dict:
+    """Apply one queue change under an exclusive lock and replace the file atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_suffix(".lock")
+    descriptor = None
+    for _ in range(50):
+        try:
+            descriptor = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            time.sleep(0.01)
+    if descriptor is None:
+        raise RelayError("queue lock busy")
+    try:
+        queue = load_queue(path)
+        change(queue)
+        save_queue(path, queue)
+        return queue
+    finally:
+        os.close(descriptor)
+        lock.unlink(missing_ok=True)
+
+
+def ingest(comments: list[dict], queue: dict, *, approval: dict | None = None, now: datetime | None = None, grants: set[str] | None = None) -> list[dict]:
+    """Record new task requests. A comment cannot approve itself or start Cursor."""
+    if approval is None or now is None or grants is None:
         raise RelayError("operator approval required")
-    if approval is not None and now is None:
-        raise RelayError("approval expiry required")
     events = []
     for comment in comments:
         comment_id = int(comment["id"])
         if comment_id in queue["seen_comments"]:
+            continue
+        try:
+            approval_digest = _screen_approval(queue, approval, comment, now)
+        except RelayError as error:
+            _fail(queue, comment_id, str(error))
+            continue
+        if approval_digest not in grants:
+            _fail(queue, comment_id, "approval is not in the local store")
             continue
         queue["seen_comments"].append(comment_id)
         author = str(comment.get("author") or "")
@@ -160,14 +201,10 @@ def ingest(comments: list[dict], queue: dict, *, operator_approved: bool = False
         if queue["stopped"]:
             _fail(queue, comment_id, "emergency stop")
             continue
-        approval_digest = ""
-        if approval is not None:
-            try:
-                approval_digest = _screen_approval(queue, approval, comment, now)
-            except RelayError as error:
-                _fail(queue, comment_id, str(error))
-                continue
         for block in parse_blocks(str(comment.get("body") or "")):
+            if block.get("_duplicate"):
+                _fail(queue, comment_id, "duplicate field")
+                continue
             try:
                 document, observed = _document(block)
             except (LedgerError, KeyError, ValueError) as error:
@@ -175,10 +212,14 @@ def ingest(comments: list[dict], queue: dict, *, operator_approved: bool = False
                 continue
             branch = document["branch"]
             allowed = ALLOWED_BRANCHES.get(document["repository"], frozenset())
-            if branch and (branch == "main" or branch not in allowed):
+            task_id = document["task_id"]
+            if observed == "NEXT_TASK" or observed == "TASK_REQUEST":
+                if not branch or branch == "main" or branch not in allowed:
+                    _fail(queue, comment_id, "branch is not allowed")
+                    continue
+            elif branch and (branch == "main" or branch not in allowed):
                 _fail(queue, comment_id, "branch is not allowed")
                 continue
-            task_id = document["task_id"]
             if observed != "NEXT_TASK" and observed != "TASK_REQUEST":
                 queue["history"].append({
                     "comment_id": comment_id,
@@ -189,7 +230,7 @@ def ingest(comments: list[dict], queue: dict, *, operator_approved: bool = False
             if task_id in queue["tasks"]:
                 _fail(queue, comment_id, "task already exists")
                 continue
-            if approval is not None and (
+            if (
                 approval.get("task_id") != task_id
                 or approval.get("repository") != document["repository"]
                 or approval.get("branch") != branch
