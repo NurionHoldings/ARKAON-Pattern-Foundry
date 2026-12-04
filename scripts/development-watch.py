@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from apf.development_relay import _process_alive, load_grants, load_queue, locked_update  # noqa: E402
+from apf.development_relay import _process_alive, locked_update  # noqa: E402
 from apf.development_watch import claim_single_instance, plan_watch, release_single_instance  # noqa: E402
 
 ISSUE = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/191/comments"
@@ -47,6 +47,7 @@ def fetch_comments() -> list[dict]:
         [gh_bin(), "api", "--paginate", "--slurp", ISSUE],
         check=True,
         capture_output=True,
+        timeout=30,
     )
     pages = json.loads(completed.stdout.decode("utf-8"))
     if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
@@ -64,6 +65,7 @@ def publish(comment: str) -> int:
         input=json.dumps({"body": comment}, ensure_ascii=False).encode("utf-8"),
         check=True,
         capture_output=True,
+        timeout=30,
     )
     return int(json.loads(completed.stdout.decode("utf-8"))["id"])
 
@@ -75,7 +77,7 @@ def poll(root: Path) -> list[str]:
 
     def receive(queue: dict) -> None:
         queue["watcher_pid"] = os.getpid()
-        pending.extend(plan_watch(comments, queue, load_grants(root / "grants.json"), datetime.now(timezone.utc)))
+        pending.extend(plan_watch(comments, queue, [], datetime.now(timezone.utc)))
 
     locked_update(queue_path, receive)
     published: list[str] = []
