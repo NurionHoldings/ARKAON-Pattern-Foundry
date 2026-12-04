@@ -44,11 +44,14 @@ def gh_bin() -> str:
 
 def fetch_comments() -> list[dict]:
     completed = subprocess.run(
-        [gh_bin(), "api", "--paginate", ISSUE],
+        [gh_bin(), "api", "--paginate", "--slurp", ISSUE],
         check=True,
         capture_output=True,
     )
-    document = json.loads(completed.stdout.decode("utf-8"))
+    pages = json.loads(completed.stdout.decode("utf-8"))
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        raise ValueError("unexpected GitHub comment pagination response")
+    document = [item for page in pages for item in page]
     return [
         {"id": item["id"], "author": item["user"]["login"], "body": item.get("body") or ""}
         for item in document
