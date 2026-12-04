@@ -21,6 +21,12 @@
     const preview = document.createElement('span');
     preview.className = 'service-motion';
     preview.setAttribute('aria-hidden', 'true');
+    if (slug === 'image-editor') {
+      preview.classList.add('image-sample');
+      preview.textContent = 'PHOTO  /  EDIT';
+      card.prepend(preview);
+      return;
+    }
     if (slug === 'document') {
       preview.classList.add('document-sample');
       card.prepend(preview);
