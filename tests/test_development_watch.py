@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from apf.development_executor import ACCOUNT_EVIDENCE, CURSOR_PROBE
 from apf.development_relay import bind_approval, empty_queue, load_grants, load_queue, save_grants
 from apf.development_watch import blocked_comment, receive_granted
 
@@ -62,6 +63,20 @@ class DevelopmentWatchTests(unittest.TestCase):
                 NOW,
             )
         self.assertEqual(events[0]["task_id"], "ledger-005")
+
+    def test_confirmed_plan_still_cannot_launch_the_cli(self):
+        self.assertEqual(ACCOUNT_EVIDENCE["plan"], "Pro+")
+        self.assertEqual(ACCOUNT_EVIDENCE["price_usd_monthly"], 60)
+        self.assertEqual(ACCOUNT_EVIDENCE["cursor_models_remaining_percent"], 32)
+        self.assertEqual(ACCOUNT_EVIDENCE["other_models_remaining_percent"], 95)
+        self.assertEqual(ACCOUNT_EVIDENCE["on_demand_spending"], "disabled")
+        self.assertFalse(ACCOUNT_EVIDENCE["headless_permission_confirmed"])
+        self.assertFalse(ACCOUNT_EVIDENCE["call_allowed"])
+        self.assertFalse(CURSOR_PROBE["call_allowed"])
+        self.assertFalse(CURSOR_PROBE["install_performed"])
+        source = Path(__file__).resolve().parents[1].joinpath("scripts", "development-watch.py").read_text(encoding="utf-8")
+        self.assertNotIn("--force", source)
+        self.assertNotIn("irm ", source)
 
 
 if __name__ == "__main__":

@@ -12,8 +12,25 @@ CURSOR_PROBE = {
     "official_print_mode_documented": True,
     "windows_install_documented": True,
     "install_performed": False,
-    "account_usage_confirmed": False,
+    "account_usage_confirmed": True,
     "additional_cost_known_zero": False,
+    "call_allowed": False,
+}
+
+ACCOUNT_EVIDENCE = {
+    "source_comment_id": 7409492428,
+    "plan": "Pro+",
+    "price_usd_monthly": 60,
+    "plan_kind": "legacy",
+    "reset_date": "2026-12-09",
+    "cursor_models_remaining_percent": 32,
+    "other_models_remaining_percent": 95,
+    "on_demand_spending": "disabled",
+    "monthly_limit": "disabled",
+    "upgrade_allowed": False,
+    "overage_billing_blocked": True,
+    "headless_permission_confirmed": False,
+    "same_account_linked": False,
     "call_allowed": False,
 }
 
