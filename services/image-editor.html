@@ -42,6 +42,7 @@ canvas{display:block;max-width:100%;max-height:min(66vh,820px);width:auto;height
 <input id="file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
 <label for="ratio">화면 비율</label>
 <select id="ratio"><option value="original">원본 비율</option><option value="1:1">정사각형 1:1</option><option value="4:3">가로 4:3</option><option value="16:9">와이드 16:9</option><option value="3:4">세로 3:4</option></select>
+<label for="outputSize">저장 크기</label><select id="outputSize"><option value="800">작게 (800px · 로고용 권장)</option><option value="1200" selected>보통 (1200px)</option><option value="1600">크게 (1600px)</option></select>
 <label for="zoom">확대·축소 <output id="zoomValue">100%</output></label><input id="zoom" type="range" min="100" max="300" value="100">
 <label for="panX">좌우 위치 <output id="panXValue">0</output></label><input id="panX" type="range" min="-100" max="100" value="0">
 <label for="panY">상하 위치 <output id="panYValue">0</output></label><input id="panY" type="range" min="-100" max="100" value="0">
@@ -66,8 +67,8 @@ canvas{display:block;max-width:100%;max-height:min(66vh,820px);width:auto;height
 <script>
 (()=>{'use strict';
 const $=id=>document.getElementById(id), canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:true});
-const ids=['ratio','zoom','panX','panY','brightness','contrast','saturation','background','caption'];
-const defaults={ratio:'original',zoom:'100',panX:'0',panY:'0',brightness:'100',contrast:'100',saturation:'100',background:'transparent',caption:''};
+const ids=['ratio','outputSize','zoom','panX','panY','brightness','contrast','saturation','background','caption'];
+const defaults={ratio:'original',outputSize:'1200',zoom:'100',panX:'0',panY:'0',brightness:'100',contrast:'100',saturation:'100',background:'transparent',caption:''};
 let img=null,rotation=0,flipped=false,originalName='arkaon-image',currentUrl=null;
 function status(message){$('status').textContent=message;}
 function reset(keepImage=true){Object.entries(defaults).forEach(([id,value])=>$(id).value=value);rotation=0;flipped=false;if(!keepImage)img=null;render();}
@@ -80,7 +81,7 @@ function validSignature(file,bytes){
 function dimensions(){
  const horizontal=Math.abs(rotation)%180===0,w=horizontal?img.naturalWidth:img.naturalHeight,h=horizontal?img.naturalHeight:img.naturalWidth;
  const ratio=$('ratio').value;const parts=ratio.split(':');const r=ratio==='original'?w/h:Number(parts[0])/Number(parts[1]);
- const limit=1600;return r>=1?[Math.round(limit),Math.max(1,Math.round(limit/r))]:[Math.max(1,Math.round(limit*r)),Math.round(limit)];
+ const limit=Number($('outputSize').value);return r>=1?[Math.round(limit),Math.max(1,Math.round(limit/r))]:[Math.max(1,Math.round(limit*r)),Math.round(limit)];
 }
 function render(){
  ids.forEach(id=>{const output=$(id+'Value');if(output)output.textContent=$(id).value+(id==='zoom'||id==='brightness'||id==='contrast'||id==='saturation'?'%':'');});
