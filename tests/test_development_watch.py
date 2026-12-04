@@ -5,7 +5,12 @@ from pathlib import Path
 
 from apf.development_executor import ACCOUNT_EVIDENCE, CURSOR_PROBE
 from apf.development_relay import bind_approval, empty_queue, load_grants, load_queue, save_grants
-from apf.development_watch import blocked_comment, receive_granted
+from apf.development_watch import (
+    blocked_comment,
+    claim_single_instance,
+    plan_watch,
+    receive_granted,
+)
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 BODY = "\n".join((
@@ -81,6 +86,48 @@ class DevelopmentWatchTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1].joinpath("scripts", "development-watch.py").read_text(encoding="utf-8")
         self.assertNotIn("--force", source)
         self.assertNotIn("irm ", source)
+
+    def test_new_unapproved_comment_waits_without_consuming_approval(self):
+        queue = empty_queue()
+        old = {"id": 10, "author": "NurionHoldings", "body": BODY}
+        self.assertEqual(plan_watch([old], queue, [], NOW), [])
+        self.assertEqual(queue["watermark"], 10)
+        self.assertEqual(queue["seen_comments"], [])
+        fresh = {"id": 11, "author": "NurionHoldings", "body": BODY.replace("ledger-005", "ledger-011-receive-probe")}
+        actions = plan_watch([old, fresh], queue, [], NOW)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]["kind"], "waiting")
+        self.assertIn("source_comment_id: 11", actions[0]["body"])
+        self.assertIn("승인 파일은 만들지 않았고", actions[0]["body"])
+        self.assertEqual(queue["seen_comments"], [])
+        self.assertEqual(queue["waiting_comments"], [])
+        returned = {"id": 12, "author": "NurionHoldings", "body": actions[0]["body"]}
+        again = plan_watch([old, fresh, returned], queue, [], NOW)
+        self.assertEqual(again, [])
+        self.assertEqual(queue["waiting_comments"], [11])
+        self.assertEqual(queue["seen_comments"], [])
+
+    def test_existing_return_is_recovered_without_a_second_post(self):
+        granted = approval()
+        queue = empty_queue()
+        comment = {"id": 31, "author": "NurionHoldings", "body": BODY}
+        first = plan_watch([comment], queue, [granted], NOW)
+        self.assertEqual(first[0]["kind"], "blocked")
+        self.assertFalse(queue["tasks"]["ledger-005"].get("reported"))
+        returned = {"id": 80, "author": "NurionHoldings", "body": first[0]["body"]}
+        second = plan_watch([comment, returned], queue, [granted], NOW)
+        self.assertEqual(second, [])
+        self.assertTrue(queue["tasks"]["ledger-005"]["reported"])
+        self.assertEqual(queue["tasks"]["ledger-005"]["result_comment_id"], 80)
+        self.assertEqual(queue["used_approvals"].count(granted["digest"]), 1)
+
+    def test_live_pid_keeps_the_single_instance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "watcher.pid"
+            self.assertTrue(claim_single_instance(path, 10, lambda pid: False))
+            self.assertFalse(claim_single_instance(path, 11, lambda pid: pid == 10))
+            self.assertTrue(claim_single_instance(path, 12, lambda pid: False))
+            self.assertEqual(path.read_text(encoding="ascii").strip(), "12")
 
 
 if __name__ == "__main__":

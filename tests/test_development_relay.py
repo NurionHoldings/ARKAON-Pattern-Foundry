@@ -7,6 +7,7 @@ from pathlib import Path
 
 from apf.development_executor import run_task
 from apf.development_ledger import advance
+from apf.development_relay import discard_stale_lock_object
 from apf.development_relay import (
     RelayError,
     bind_approval,
@@ -240,6 +241,16 @@ class DevelopmentRelayTests(unittest.TestCase):
             busy.write_text(f"{os.getpid()}\n", encoding="ascii")
             with self.assertRaises(RelayError):
                 locked_update(root / "other.json", remember)
+
+    def test_stale_recovery_keeps_a_replacement_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stale = Path(directory) / "queue.lock"
+            stale.write_text("99999999\n", encoding="ascii")
+            self.assertTrue(discard_stale_lock_object(stale))
+            self.assertFalse(stale.exists())
+            stale.write_text(f"{os.getpid()}\n", encoding="ascii")
+            self.assertFalse(discard_stale_lock_object(stale))
+            self.assertEqual(stale.read_text(encoding="ascii").strip(), str(os.getpid()))
 
     def test_mock_worker_reports_result_and_stop_without_cursor(self):
         body = "\n".join((

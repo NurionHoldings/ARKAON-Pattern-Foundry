@@ -31,6 +31,10 @@ def empty_queue() -> dict:
         "history": [],
         "failures": [],
         "used_approvals": [],
+        "waiting_comments": [],
+        "outbox": [],
+        "watermark": 0,
+        "watermark_set": False,
         "stopped": False,
     }
 
@@ -208,23 +212,40 @@ def _lock_is_stale(lock: Path) -> bool:
     return not _process_alive(pid)
 
 
+def discard_stale_lock_object(lock: Path) -> bool:
+    """Delete one stale lock file object. A newer file at the same path is left in place."""
+    if os.name != "nt":
+        return _discard_posix_lock(lock)
+    handle = _open_lock_handle(lock)
+    if handle is None:
+        return False
+    kernel = _kernel()
+    try:
+        if not _handle_is_stale(kernel, handle):
+            return False
+        return _mark_delete(kernel, handle)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def locked_update(path: Path, change) -> dict:
     """Apply one queue change under an exclusive lock and replace the file atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(".lock")
     descriptor = None
     for _ in range(200):
-        if lock.exists() and _lock_is_stale(lock):
-            try:
-                lock.unlink()
-            except OSError:
-                pass
         try:
-            descriptor = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            descriptor = os.open(str(lock), flags)
             os.write(descriptor, f"{os.getpid()}\n".encode("ascii"))
             break
         except FileExistsError:
-            time.sleep(0.01)
+            if _lock_is_stale(lock):
+                discard_stale_lock_object(lock)
+            else:
+                time.sleep(0.01)
     if descriptor is None:
         raise RelayError("queue lock busy")
     try:
@@ -234,12 +255,126 @@ def locked_update(path: Path, change) -> dict:
         return queue
     finally:
         os.close(descriptor)
-        for _ in range(20):
-            try:
-                lock.unlink(missing_ok=True)
-                break
-            except OSError:
-                time.sleep(0.01)
+        release_owned_lock(lock, f"{os.getpid()}\n")
+
+
+def _kernel():
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    return kernel
+
+
+def _open_lock_handle(lock: Path):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = _kernel()
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    handle = kernel.CreateFileW(str(lock), 0x80010000, 0x00000007, None, 3, 0, None)
+    invalid = wintypes.HANDLE(-1).value
+    if handle is None or handle == invalid:
+        return None
+    return handle
+
+
+def _handle_is_stale(kernel, handle) -> bool:
+    text = _read_handle(kernel, handle)
+    age = _handle_age(kernel, handle)
+    lines = text.splitlines()
+    if not lines or not lines[0].strip():
+        return age > 2
+    try:
+        pid = int(lines[0])
+    except ValueError:
+        return age > 2
+    return not _process_alive(pid)
+
+
+def _read_handle(kernel, handle) -> str:
+    from ctypes import wintypes
+
+    kernel.SetFilePointer.restype = wintypes.DWORD
+    kernel.ReadFile.restype = wintypes.BOOL
+    kernel.SetFilePointer(handle, 0, None, 0)
+    buffer = __import__("ctypes").create_string_buffer(256)
+    read = wintypes.DWORD()
+    if not kernel.ReadFile(handle, buffer, 256, __import__("ctypes").byref(read), None):
+        return ""
+    return buffer.raw[: read.value].decode("ascii", errors="replace")
+
+
+def _handle_age(kernel, handle) -> float:
+    import ctypes
+    from ctypes import wintypes
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+    created, accessed, written = FILETIME(), FILETIME(), FILETIME()
+    kernel.GetFileTime.restype = wintypes.BOOL
+    if not kernel.GetFileTime(handle, ctypes.byref(created), ctypes.byref(accessed), ctypes.byref(written)):
+        return 0
+    ticks = (written.high << 32) + written.low
+    return time.time() - (ticks / 10_000_000 - 11644473600)
+
+
+def _mark_delete(kernel, handle) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    class FILE_DISPOSITION_INFO(ctypes.Structure):
+        _fields_ = [("delete_file", wintypes.BOOLEAN)]
+
+    info = FILE_DISPOSITION_INFO(True)
+    kernel.SetFileInformationByHandle.restype = wintypes.BOOL
+    return bool(kernel.SetFileInformationByHandle(handle, 4, ctypes.byref(info), ctypes.sizeof(info)))
+
+
+def release_owned_lock(lock: Path, token: str) -> bool:
+    """Delete the lock object that still contains this owner's token."""
+    if os.name != "nt":
+        try:
+            if lock.read_text(encoding="ascii") != token:
+                return False
+            lock.unlink()
+            return True
+        except OSError:
+            return False
+    handle = _open_lock_handle(lock)
+    if handle is None:
+        return False
+    kernel = _kernel()
+    try:
+        if _read_handle(kernel, handle).replace("\r\n", "\n") != token.replace("\r\n", "\n"):
+            return False
+        return _mark_delete(kernel, handle)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _discard_posix_lock(lock: Path) -> bool:
+    try:
+        descriptor = os.open(str(lock), os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        text = os.read(descriptor, 256).decode("ascii", errors="replace")
+        owned = os.fstat(descriptor)
+        try:
+            current = lock.stat()
+        except OSError:
+            return False
+        if owned.st_ino != current.st_ino or not _lock_is_stale(lock):
+            return False
+        lock.unlink(missing_ok=True)
+        return True
+    finally:
+        os.close(descriptor)
 
 
 def ingest(comments: list[dict], queue: dict, *, approval: dict | None = None, now: datetime | None = None, grants: set[str] | None = None) -> list[dict]:
