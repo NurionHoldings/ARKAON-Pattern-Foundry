@@ -1,3 +1,4 @@
+import os
 import tempfile
 import threading
 import unittest
@@ -11,9 +12,11 @@ from apf.development_relay import (
     bind_approval,
     grant,
     ingest,
+    load_grants,
     load_queue,
     locked_update,
     parse_blocks,
+    save_grants,
     save_queue,
     stop,
 )
@@ -215,6 +218,28 @@ class DevelopmentRelayTests(unittest.TestCase):
                 thread.join()
             self.assertEqual(len(load_queue(path)["history"]), 8)
             self.assertFalse(path.with_suffix(".lock").exists())
+
+    def test_grants_survive_restart_and_a_dead_lock_is_recovered(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            approval, grants = local(BODY, 7408022645)
+            save_grants(root / "grants.json", [approval])
+            restored = load_grants(root / "grants.json")
+            self.assertEqual(restored[0]["digest"], approval["digest"])
+            self.assertIn(approval["digest"], grants)
+            lock = (root / "queue.json").with_suffix(".lock")
+            lock.write_text("99999999\n", encoding="ascii")
+
+            def remember(queue):
+                queue["history"].append({"comment_id": 1, "task_id": "ledger-005", "observed_state": "REVIEW"})
+
+            locked_update(root / "queue.json", remember)
+            self.assertEqual(load_queue(root / "queue.json")["history"][0]["task_id"], "ledger-005")
+            self.assertFalse(lock.exists())
+            busy = (root / "other.json").with_suffix(".lock")
+            busy.write_text(f"{os.getpid()}\n", encoding="ascii")
+            with self.assertRaises(RelayError):
+                locked_update(root / "other.json", remember)
 
     def test_mock_worker_reports_result_and_stop_without_cursor(self):
         body = "\n".join((

@@ -153,14 +153,75 @@ def grant(store: set[str], approval: dict) -> str:
     return digest
 
 
+def save_grants(path: Path, approvals: list[dict]) -> None:
+    """Persist operator grants. The file is not a GitHub comment and is not committed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {"schema_version": "arkaon.development-grants/1", "approvals": approvals}
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    temporary.replace(path)
+
+
+def load_grants(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("schema_version") != "arkaon.development-grants/1":
+        raise RelayError("grant store schema is invalid")
+    return [item for item in document.get("approvals") or [] if isinstance(item, dict)]
+
+
+def _process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == 5
+    code = wintypes.DWORD()
+    ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+    kernel.CloseHandle(handle)
+    return bool(ok) and code.value == 259
+
+
+def _lock_is_stale(lock: Path) -> bool:
+    try:
+        lines = lock.read_text(encoding="utf-8").splitlines()
+        age = time.time() - lock.stat().st_mtime
+    except OSError:
+        return False
+    if not lines:
+        return age > 2
+    try:
+        pid = int(lines[0])
+    except ValueError:
+        return age > 2
+    return not _process_alive(pid)
+
+
 def locked_update(path: Path, change) -> dict:
     """Apply one queue change under an exclusive lock and replace the file atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(".lock")
     descriptor = None
-    for _ in range(50):
+    for _ in range(200):
+        if lock.exists() and _lock_is_stale(lock):
+            try:
+                lock.unlink()
+            except OSError:
+                pass
         try:
             descriptor = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(descriptor, f"{os.getpid()}\n".encode("ascii"))
             break
         except FileExistsError:
             time.sleep(0.01)
@@ -173,7 +234,12 @@ def locked_update(path: Path, change) -> dict:
         return queue
     finally:
         os.close(descriptor)
-        lock.unlink(missing_ok=True)
+        for _ in range(20):
+            try:
+                lock.unlink(missing_ok=True)
+                break
+            except OSError:
+                time.sleep(0.01)
 
 
 def ingest(comments: list[dict], queue: dict, *, approval: dict | None = None, now: datetime | None = None, grants: set[str] | None = None) -> list[dict]:
