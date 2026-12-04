@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101829">
+<title>이미지 편집 | ARKAON</title>
+<style>
+:root{font-family:system-ui,"Malgun Gothic",sans-serif;color:#f4f1eb;background:#0b1120;font-synthesis:none}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 90% 0%,#3b334a 0,transparent 38%),#0b1120}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:19px clamp(16px,4vw,48px);border-bottom:1px solid #ffffff20}
+.brand{text-decoration:none;color:#fff;font-size:20px;letter-spacing:.13em;font-weight:800}header a:last-child{color:#d1c1fb;text-decoration:none}
+main{max-width:1440px;margin:auto;padding:clamp(16px,3vw,36px);display:grid;grid-template-columns:320px minmax(0,1fr);gap:22px;align-items:start}
+aside,.stage{border:1px solid #ffffff25;border-radius:18px;background:#161d2c;padding:22px;min-width:0}
+h1{font-size:clamp(21px,3vw,31px);margin:0 0 12px}h2{font-size:16px;color:#f0dfbd;margin:0 0 18px}
+p,.help{font-size:13px;color:#c4ccdb;line-height:1.75}label{display:block;font-size:13px;margin:16px 0 7px;font-weight:600}
+input,select,button{font:inherit}input[type=file]{width:100%;font-size:12px}input[type=range]{width:100%;accent-color:#cfb8ef;cursor:pointer}
+input[type=text],select{width:100%;padding:10px;background:#0d1523;color:#f5f3f7;border:1px solid #526177;border-radius:8px}
+input[type=color]{border:0;background:transparent;padding:0;height:40px;width:100%}
+button{padding:10px 13px;border:1px solid #a69bc8;border-radius:9px;background:#302a43;color:#f5edff;cursor:pointer;min-height:44px}
+button:disabled{cursor:not-allowed;opacity:.45}button.primary{background:#d3bdea;color:#20172b;border-color:#d3bdea;font-weight:750}
+.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.controls button{padding:8px}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #e2d5ff;outline-offset:3px}
+.stage{display:flex;flex-direction:column;align-items:stretch;gap:18px;min-height:440px}
+.stage-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}.stage-top strong{font-size:17px}
+.canvas-wrap{min-height:340px;display:flex;justify-content:center;align-items:center;padding:clamp(10px,2vw,36px);border:1px dashed #566074;border-radius:14px;background:repeating-conic-gradient(#eef0f3 0% 25%,#d5d9df 0% 50%) 50%/24px 24px}
+canvas{display:block;max-width:100%;max-height:min(66vh,820px);width:auto;height:auto;box-shadow:0 18px 36px #10131b70}
+#empty{color:#344457;text-align:center;font-weight:700;line-height:1.6}.actions{display:flex;flex-wrap:wrap;gap:10px}.actions button{flex:1 1 180px}
+#status{min-height:26px;color:#c6d8eb;font-size:13px}output{float:right;color:#d3bdea;font-variant-numeric:tabular-nums}
+.notice{margin:0;padding:12px 14px;border-left:3px solid #d6c29d;background:#c9b6db12;border-radius:8px}
+@media(max-width:860px){main{grid-template-columns:1fr}.stage{min-height:350px}.canvas-wrap{min-height:240px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="/">ARKAON</a><a href="../services/">서비스 메뉴로 돌아가기</a></header>
+<main>
+<aside>
+<h1>이미지 편집</h1>
+<p>사진을 불러와 크기를 조절하고 색감과 구도를 다듬어 보세요. 원본 파일은 변경되지 않습니다.</p>
+<label for="file">사진 선택 (PNG, JPG, WebP · 12MB 이하)</label>
+<input id="file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+<label for="ratio">화면 비율</label>
+<select id="ratio"><option value="original">원본 비율</option><option value="1:1">정사각형 1:1</option><option value="4:3">가로 4:3</option><option value="16:9">와이드 16:9</option><option value="3:4">세로 3:4</option></select>
+<label for="zoom">확대·축소 <output id="zoomValue">100%</output></label><input id="zoom" type="range" min="100" max="300" value="100">
+<label for="panX">좌우 위치 <output id="panXValue">0</output></label><input id="panX" type="range" min="-100" max="100" value="0">
+<label for="panY">상하 위치 <output id="panYValue">0</output></label><input id="panY" type="range" min="-100" max="100" value="0">
+<div class="controls" style="margin-top:14px">
+<button id="rotateLeft" type="button">↶ 왼쪽 회전</button><button id="rotateRight" type="button">↷ 오른쪽 회전</button>
+<button id="flip" type="button">좌우 뒤집기</button><button id="reset" type="button">설정 초기화</button>
+</div>
+<label for="brightness">밝기 <output id="brightnessValue">100%</output></label><input id="brightness" type="range" min="30" max="170" value="100">
+<label for="contrast">대비 <output id="contrastValue">100%</output></label><input id="contrast" type="range" min="30" max="170" value="100">
+<label for="saturation">채도 <output id="saturationValue">100%</output></label><input id="saturation" type="range" min="0" max="200" value="100">
+<label for="background">여백 배경</label><select id="background"><option value="transparent">투명</option><option value="#ffffff">화이트</option><option value="#ede8de">아이보리</option><option value="#101c2a">네이비</option></select>
+<label for="caption">사진에 넣을 문구 (선택)</label><input id="caption" type="text" maxlength="70" placeholder="원하는 문구를 입력하세요">
+<div class="actions" style="margin-top:22px"><button id="save" class="primary" type="button" disabled>PNG 이미지 저장</button></div>
+</aside>
+<section class="stage" aria-label="편집 미리보기">
+<div class="stage-top"><strong>실시간 미리보기</strong><span class="help" id="dimensions">이미지를 선택해 주세요</span></div>
+<div class="canvas-wrap"><div id="empty">사진을 선택하면<br>여기에 편집 화면이 나타납니다.</div><canvas id="canvas" hidden aria-label="편집한 이미지 미리보기"></canvas></div>
+<p class="notice">편집은 이 기기 안에서 처리됩니다. 이미지를 서버로 전송하지 않으며, 결과물은 직접 저장해 사용합니다. 타인의 사진이나 로고는 필요한 사용 권한을 확인해 주세요.</p>
+<p id="status" role="status" aria-live="polite"></p>
+</section>
+</main>
+<script>
+(()=>{'use strict';
+const $=id=>document.getElementById(id), canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:true});
+const ids=['ratio','zoom','panX','panY','brightness','contrast','saturation','background','caption'];
+const defaults={ratio:'original',zoom:'100',panX:'0',panY:'0',brightness:'100',contrast:'100',saturation:'100',background:'transparent',caption:''};
+let img=null,rotation=0,flipped=false,originalName='arkaon-image',currentUrl=null;
+function status(message){$('status').textContent=message;}
+function reset(keepImage=true){Object.entries(defaults).forEach(([id,value])=>$(id).value=value);rotation=0;flipped=false;if(!keepImage)img=null;render();}
+function validSignature(file,bytes){
+ const b=new Uint8Array(bytes),png=b.length>=8&&[137,80,78,71,13,10,26,10].every((n,i)=>b[i]===n);
+ const jpg=b.length>=3&&b[0]===255&&b[1]===216&&b[2]===255;
+ const webp=b.length>=12&&String.fromCharCode(...b.slice(0,4))==='RIFF'&&String.fromCharCode(...b.slice(8,12))==='WEBP';
+ return (file.type==='image/png'&&png)||(file.type==='image/jpeg'&&jpg)||(file.type==='image/webp'&&webp);
+}
+function dimensions(){
+ const horizontal=Math.abs(rotation)%180===0,w=horizontal?img.naturalWidth:img.naturalHeight,h=horizontal?img.naturalHeight:img.naturalWidth;
+ const ratio=$('ratio').value;const parts=ratio.split(':');const r=ratio==='original'?w/h:Number(parts[0])/Number(parts[1]);
+ const limit=1600;return r>=1?[Math.round(limit),Math.max(1,Math.round(limit/r))]:[Math.max(1,Math.round(limit*r)),Math.round(limit)];
+}
+function render(){
+ ids.forEach(id=>{const output=$(id+'Value');if(output)output.textContent=$(id).value+(id==='zoom'||id==='brightness'||id==='contrast'||id==='saturation'?'%':'');});
+ if(!img){canvas.hidden=true;$('empty').hidden=false;$('save').disabled=true;$('dimensions').textContent='이미지를 선택해 주세요';return;}
+ const [w,h]=dimensions();canvas.width=w;canvas.height=h;canvas.hidden=false;$('empty').hidden=true;
+ const bg=$('background').value;ctx.clearRect(0,0,w,h);if(bg!=='transparent'){ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);}
+ const turns=Math.abs(rotation)%180!==0,iw=img.naturalWidth,ih=img.naturalHeight,rw=turns?ih:iw,rh=turns?iw:ih;
+ const scale=Math.max(w/rw,h/rh)*Number($('zoom').value)/100;
+ ctx.save();ctx.translate(w/2+Number($('panX').value)*w/250,h/2+Number($('panY').value)*h/250);
+ ctx.rotate(rotation*Math.PI/180);ctx.scale(flipped?-scale:scale,scale);
+ ctx.filter='brightness('+$('brightness').value+'%) contrast('+$('contrast').value+'%) saturate('+$('saturation').value+'%)';
+ ctx.drawImage(img,-iw/2,-ih/2,iw,ih);ctx.restore();
+ const caption=$('caption').value.trim();if(caption){
+ ctx.save();const size=Math.max(20,Math.round(w/24));ctx.font='700 '+size+'px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='bottom';ctx.shadowColor='#000a';ctx.shadowBlur=10;ctx.fillStyle='#fff';ctx.fillText(caption,w/2,h-size/2,w-32);ctx.restore();
+ }
+ $('dimensions').textContent=w+' × '+h+' px';$('save').disabled=false;
+}
+$('file').addEventListener('change',async e=>{
+ const file=e.target.files&&e.target.files[0];if(!file)return;
+ if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>12000000||file.size===0){status('PNG·JPG·WebP 형식의 12MB 이하 이미지를 선택해 주세요.');e.target.value='';return;}
+ if(!validSignature(file,await file.slice(0,12).arrayBuffer())){status('이미지 형식이 올바르지 않습니다.');e.target.value='';return;}
+ const url=URL.createObjectURL(file);const next=new Image();
+ try{await new Promise((resolve,reject)=>{next.onload=resolve;next.onerror=reject;next.src=url;});
+ if(!next.naturalWidth||!next.naturalHeight||next.naturalWidth*next.naturalHeight>40000000)throw Error('크기 초과');
+ if(currentUrl)URL.revokeObjectURL(currentUrl);currentUrl=url;img=next;originalName=file.name.replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);reset();status('편집할 사진을 불러왔습니다.');
+ }catch{URL.revokeObjectURL(url);status('이미지를 열 수 없습니다. 해상도가 너무 높거나 손상된 파일일 수 있습니다.');}
+ e.target.value='';
+});
+ids.forEach(id=>$(id).addEventListener('input',render));
+$('rotateLeft').onclick=()=>{rotation=(rotation-90)%360;render();};
+$('rotateRight').onclick=()=>{rotation=(rotation+90)%360;render();};
+$('flip').onclick=()=>{flipped=!flipped;render();};
+$('reset').onclick=()=>{reset();status(img?'편집 설정을 초기화했습니다.':'이미지를 먼저 선택해 주세요.');};
+$('save').onclick=()=>{
+ if(!img)return;canvas.toBlob(blob=>{
+ if(!blob){status('저장에 실패했습니다.');return;}
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=(originalName||'arkaon-image')+'-edited.png';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);status('편집한 PNG 이미지를 저장했습니다.');
+ },'image/png');
+};
+window.addEventListener('pagehide',()=>{if(currentUrl)URL.revokeObjectURL(currentUrl);});
+render();
+})();
+</script>
+</body>
+</html>
