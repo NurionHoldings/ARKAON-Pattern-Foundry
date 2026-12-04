@@ -42,6 +42,7 @@ canvas{display:block;max-width:100%;max-height:min(66vh,820px);width:auto;height
 <input id="file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
 <section aria-label="아르카온 편집 지원"><h2>아르카온 편집 지원</h2><div class="actions"><button id="analyze" type="button">사진 분석</button><button id="autoAdjust" type="button">자동 보정</button></div><p id="analysisResult" role="status"></p><label for="intent">어떻게 수정할까요?</label><input id="intent" type="text" maxlength="100" placeholder="예: 조금 밝게, 정사각형, 오른쪽 회전"><button id="applyIntent" type="button">요청 적용</button><p id="intentResult" role="status"></p><h2>스타일 견본</h2><div id="variants" class="controls"></div><button id="makeVariants" type="button">견본 3개 만들기</button></section>
 <h2>부분 편집 및 수정 이력</h2><p>미리보기에서 영역을 드래그한 후 부분 보정을 적용하세요. 구도 변경 시 선택 영역은 화면 비율을 기준으로 유지됩니다.</p><div class="controls"><button id="regionMode" type="button" aria-pressed="false">영역 선택</button><button id="regionBright" type="button">선택 영역 밝게</button><button id="regionGray" type="button">선택 영역 흑백</button><button id="regionClear" type="button">부분 보정 지우기</button><button id="checkpoint" type="button">현재 버전 기록</button><button id="undoVersion" type="button">이전 버전 복원</button></div><p id="regionStatus" role="status"></p><label for="versions">기록된 버전</label><select id="versions"><option value="">버전 선택</option></select><button id="restoreVersion" type="button">선택 버전 복원</button>
+<h2>나의 편집 스타일</h2><label><input id="rememberStyle" type="checkbox"> 이 브라우저에 색감 선호 저장 동의</label><div class="controls"><button id="saveStyle" type="button">현재 색감 기억</button><button id="useStyle" type="button">기억한 색감 적용</button><button id="forgetStyle" type="button">기억 삭제</button></div><p id="styleStatus" role="status"></p>
 <label for="ratio">화면 비율</label>
 <select id="ratio"><option value="original">원본 비율</option><option value="1:1">정사각형 1:1</option><option value="4:3">가로 4:3</option><option value="16:9">와이드 16:9</option><option value="3:4">세로 3:4</option></select>
 <label for="outputSize">저장 크기</label><select id="outputSize"><option value="800">작게 (800px · 로고용 권장)</option><option value="1200" selected>보통 (1200px)</option><option value="1600">크게 (1600px)</option></select>
@@ -160,6 +161,12 @@ $('regionClear').onclick=()=>{if(!img)return;record('부분 보정 삭제 전');
 $('checkpoint').onclick=()=>{if(!img){status('사진을 먼저 선택해 주세요.');return;}record('사용자 저장');status('현재 버전을 기록했습니다.');};
 $('undoVersion').onclick=()=>{if(!history.length)return;restore(history.pop().state);refreshVersions();status('이전 기록을 복원했습니다.');};
 $('restoreVersion').onclick=()=>{const v=$('versions').value;if(v!==''&&history[Number(v)]){const s=history[Number(v)].state;record('복원 전');restore(s);}};
+
+const styleKey='arkaon-image-style-v2';const styleFields=['brightness','contrast','saturation'];
+$('saveStyle').onclick=()=>{if(!img||!$('rememberStyle').checked){$('styleStatus').textContent='사진을 선택하고 저장에 동의해 주세요.';return;}try{localStorage.setItem(styleKey,JSON.stringify(Object.fromEntries(styleFields.map(k=>[k,$(k).value]))));$('styleStatus').textContent='현재 색감을 기억했습니다.';}catch{$('styleStatus').textContent='저장할 수 없습니다.';}};
+$('useStyle').onclick=()=>{if(!img||!$('rememberStyle').checked)return;try{const s=JSON.parse(localStorage.getItem(styleKey)||'null');if(!s){$('styleStatus').textContent='기억한 색감이 없습니다.';return;}const safe={};for(const k of styleFields){const v=Number(s[k]);if(!Number.isFinite(v)||v<(k==='saturation'?0:30)||v>(k==='saturation'?200:170))throw Error('invalid');safe[k]=String(v);}record('선호 적용 전');applySettings(safe);$('styleStatus').textContent='기억한 색감을 적용했습니다.';}catch{$('styleStatus').textContent='기억한 색감을 불러올 수 없습니다.';}};
+$('forgetStyle').onclick=()=>{try{localStorage.removeItem(styleKey);$('rememberStyle').checked=false;$('styleStatus').textContent='기억한 색감을 삭제했습니다.';}catch{$('styleStatus').textContent='삭제하지 못했습니다.';}};
+$('rememberStyle').onchange=()=>{if(!$('rememberStyle').checked)$('forgetStyle').click();};
 
 window.addEventListener('pagehide',()=>{if(currentUrl)URL.revokeObjectURL(currentUrl);});
 render();
