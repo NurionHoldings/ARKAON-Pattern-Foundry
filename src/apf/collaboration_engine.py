@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -196,10 +197,34 @@ def record_experience(store: dict, *, signature: str, outcome: str, lesson: str 
     return store
 
 
+CONTINUE_INCIDENT = {
+    "signature": "continue-command-can-capture-unrelated-work",
+    "cause": "a free test command and a HEAD restore can run outside the task and erase unrelated edits",
+    "conditions": "the operator has staged or uncommitted files and the script accepts an external test command",
+    "resolution": "only a fixed test profile may run, and failure restores the captured bytes",
+    "scope": "allowed development branches of Foundry, Document Studio, and Promotion Engine",
+    "counterexample": "a clean selected file with no other staged files and a fixed profile",
+    "prevention_test": "test_existing_staged_work_and_prior_edits_are_preserved",
+}
+
+
 def recurrence_blocked(store: dict, signature: str) -> str | None:
     for item in store.get("experiences") or []:
         if item.get("signature") == signature and item.get("prevent"):
             return str(item.get("resolution") or "")
+    return None
+
+
+def incident_applies(store: dict, signature: str, *, conditions: str, scope: str) -> str | None:
+    """Use the recorded cause conditions and scope. A matching signature alone is not enough."""
+    for item in store.get("experiences") or []:
+        if item.get("signature") != signature or not item.get("prevent"):
+            continue
+        if item.get("conditions") != conditions or item.get("scope") != scope:
+            continue
+        if not all(item.get(name) for name in DNA_FIELDS):
+            continue
+        return str(item.get("resolution") or "")
     return None
 
 
@@ -213,7 +238,7 @@ def assess_evidence(evidence: dict) -> dict:
         raise CollaborationError("changed files are required")
     if len(artifact) != 64 or any(char not in "0123456789abcdef" for char in artifact):
         raise CollaborationError("artifact hash is not evidence")
-    if evidence.get("engine") == "mock" and evidence.get("delivery") == "real":
+    if evidence.get("engine") == "mock" and (evidence.get("delivery") == "real" or evidence.get("observed") == "git"):
         raise CollaborationError("mock result is not real delivery")
     observed = evidence.get("observed")
     if observed not in {"fixture", "git"}:
@@ -224,7 +249,44 @@ def assess_evidence(evidence: dict) -> dict:
         "test_result": evidence.get("test_result"),
         "artifact_sha256": artifact,
         "observed": observed,
-        "delivery": "real" if observed == "git" else "mock",
+        "delivery": "mock",
+        "verified": False,
+    }
+
+
+def verify_commit_evidence(repo: Path, *, commit_sha: str, files: list[str]) -> dict:
+    """Mark delivery real only after this repository reports the commit and its files."""
+    kind = subprocess.run(
+        ["git", "cat-file", "-t", commit_sha],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if kind.returncode != 0 or kind.stdout.strip() != "commit":
+        raise CollaborationError("commit sha is not in this repository")
+    listed = subprocess.run(
+        ["git", "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", commit_sha],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if listed.returncode != 0:
+        raise CollaborationError("commit files cannot be read")
+    names = {line.replace("\\", "/") for line in listed.stdout.splitlines() if line}
+    requested = [item.replace("\\", "/") for item in files]
+    if not requested or any(item not in names for item in requested):
+        raise CollaborationError("files are outside the commit")
+    return {
+        "commit_sha": commit_sha,
+        "files": requested,
+        "observed": "git",
+        "engine": "git",
+        "delivery": "real",
+        "verified": True,
     }
 
 

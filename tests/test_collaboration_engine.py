@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from apf.collaboration_engine import (
     POLL_SECONDS,
     CollaborationError,
+    CONTINUE_INCIDENT,
     accept_once,
     accept_stored,
     act,
@@ -19,12 +21,14 @@ from apf.collaboration_engine import (
     open_request,
     record_experience,
     recurrence_blocked,
+    incident_applies,
     register_from_comment,
     register_member,
     resume,
     review_tests,
     save_store,
     standard_roster,
+    verify_commit_evidence,
 )
 from apf.development_delegation import BILLING_BLOCK_VERIFIED
 
@@ -221,6 +225,41 @@ class CollaborationEngineTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1].joinpath("scripts", "development-watch.py").read_text(encoding="utf-8")
         self.assertNotIn("collaboration_engine", source)
         self.assertNotIn("agent -p", source)
+
+    def test_unrelated_work_incident_and_git_evidence_are_not_strings(self):
+        store = {"experiences": []}
+        record_experience(store, outcome="failure", **CONTINUE_INCIDENT)
+        self.assertEqual(
+            incident_applies(store, CONTINUE_INCIDENT["signature"], conditions=CONTINUE_INCIDENT["conditions"], scope=CONTINUE_INCIDENT["scope"]),
+            CONTINUE_INCIDENT["resolution"],
+        )
+        self.assertIsNone(incident_applies(store, CONTINUE_INCIDENT["signature"], conditions="other", scope=CONTINUE_INCIDENT["scope"]))
+        claimed = assess_evidence({
+            "commit_sha": "500db53d52b846f2f9671c4ca133b2f5e99d3683",
+            "files": ["src/apf/collaboration_engine.py"],
+            "test_result": "passed",
+            "artifact_sha256": "a" * 64,
+            "observed": "git",
+            "engine": "git",
+        })
+        self.assertEqual(claimed["delivery"], "mock")
+        self.assertFalse(claimed["verified"])
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            target = repo / "note.txt"
+            target.write_text("kept\n", encoding="utf-8")
+            subprocess.run(["git", "add", "--", "note.txt"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "base"],
+                cwd=repo, check=True, capture_output=True,
+            )
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            verified = verify_commit_evidence(repo, commit_sha=sha, files=["note.txt"])
+            self.assertEqual(verified["delivery"], "real")
+            self.assertTrue(verified["verified"])
+            with self.assertRaises(CollaborationError):
+                verify_commit_evidence(repo, commit_sha="a" * 40, files=["note.txt"])
 
 
 if __name__ == "__main__":
