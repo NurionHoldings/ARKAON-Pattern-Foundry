@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import json
+import os
+import time
+from hashlib import sha256
 from pathlib import Path
 
 from apf.development_delegation import ALLOWED, BILLING_BLOCK_VERIFIED
+from apf.development_relay import _lock_is_stale, discard_stale_lock_object, release_owned_lock
 
 SCHEMA = "arkaon.collaboration/1"
 STORE_SCHEMA = "arkaon.collaboration-store/1"
+DNA_SCHEMA = "arkaon.experience-dna/1"
 POLL_SECONDS = 300
 REQUESTERS = frozenset({"requester-eternion", "requester-arkaon"})
 IMPLEMENTER = "implementer"
 AUDITOR = "auditor"
+ROLES = REQUESTERS | {IMPLEMENTER, AUDITOR}
+DNA_FIELDS = ("cause", "conditions", "resolution", "scope", "counterexample", "prevention_test")
 TRANSITIONS = {
     "TASK_REQUEST": frozenset({"TASK_ACCEPTED"}),
     "TASK_ACCEPTED": frozenset({"IMPLEMENTING"}),
@@ -38,8 +45,53 @@ class CollaborationError(ValueError):
     pass
 
 
-def open_request(*, requester: str, task_id: str, repository: str, branch: str, comment_id: int, objective: str) -> dict:
-    if requester not in REQUESTERS:
+def standard_roster() -> dict:
+    """Local test roster. Secrets here are fixtures, not account credentials."""
+    roster: dict = {}
+    register_member(roster, "eternion", "requester-eternion", "eternion-local")
+    register_member(roster, "arkaon", "requester-arkaon", "arkaon-local")
+    register_member(roster, "worker", "implementer", "worker-local")
+    register_member(roster, "auditor", "auditor", "auditor-local")
+    return roster
+
+
+def register_member(roster: dict, identity_id: str, role: str, secret: str) -> dict:
+    if role not in ROLES:
+        raise CollaborationError("role is not allowed")
+    if not identity_id or not secret:
+        raise CollaborationError("identity is incomplete")
+    if identity_id in roster:
+        raise CollaborationError("identity already registered")
+    roster[identity_id] = {"role": role, "digest": _digest(secret)}
+    return roster
+
+
+def register_from_comment(body: str) -> None:
+    if body is not None:
+        raise CollaborationError("a GitHub comment cannot grant a role")
+    raise CollaborationError("a GitHub comment cannot grant a role")
+
+
+def authenticate(roster: dict, identity_id: str, secret: str) -> str:
+    record = roster.get(identity_id)
+    if not record or record.get("digest") != _digest(secret):
+        raise CollaborationError("identity is not authenticated")
+    return str(record["role"])
+
+
+def open_request(
+    *,
+    roster: dict,
+    identity_id: str,
+    secret: str,
+    task_id: str,
+    repository: str,
+    branch: str,
+    comment_id: int,
+    objective: str,
+) -> dict:
+    role = authenticate(roster, identity_id, secret)
+    if role not in REQUESTERS:
         raise CollaborationError("requester role is required")
     if branch == "main" or branch not in ALLOWED.get(repository, frozenset()):
         raise CollaborationError("branch is not allowed")
@@ -52,9 +104,11 @@ def open_request(*, requester: str, task_id: str, repository: str, branch: str, 
         "repository": repository,
         "branch": branch,
         "objective": objective.strip(),
-        "requester": requester,
+        "requester": role,
         "state": "TASK_REQUEST",
-        "acted": [requester],
+        "acted": [role],
+        "identities": {"requester": identity_id},
+        "identity_roles": {identity_id: role},
         "poll_seconds": POLL_SECONDS,
         "cursor_called": False,
         "cursor_auto_execute": False,
@@ -64,14 +118,17 @@ def open_request(*, requester: str, task_id: str, repository: str, branch: str, 
         "external_post_allowed": False,
         "model_download_allowed": False,
         "approved_by_requester": False,
+        "delivery": "mock",
     }
     return _frozen(document)
 
 
-def discover(finding: str, *, repository: str, branch: str, comment_id: int) -> dict:
+def discover(finding: str, *, roster: dict, identity_id: str, secret: str, repository: str, branch: str, comment_id: int) -> dict:
     """Arkaon may report a problem. The report does not approve itself."""
     return open_request(
-        requester="requester-arkaon",
+        roster=roster,
+        identity_id=identity_id,
+        secret=secret,
         task_id="discover-" + _signature(finding),
         repository=repository,
         branch=branch,
@@ -80,16 +137,25 @@ def discover(finding: str, *, repository: str, branch: str, comment_id: int) -> 
     )
 
 
-def transition(document: dict, state: str, *, actor: str) -> dict:
+def act(document: dict, state: str, *, roster: dict, identity_id: str, secret: str) -> dict:
+    role = authenticate(roster, identity_id, secret)
+    return transition(document, state, actor=role, identity_id=identity_id)
+
+
+def transition(document: dict, state: str, *, actor: str, identity_id: str) -> dict:
     current = _frozen(document)
     if state not in TRANSITIONS[current["state"]]:
         raise CollaborationError(f"{current['state']} cannot move to {state}")
-    _require_actor(current, state, actor)
+    _require_actor(current, state, actor, identity_id)
     updated = dict(current)
     updated["state"] = state
     updated["acted"] = [*current["acted"], actor]
+    updated["identities"] = {**current.get("identities", {}), _role_key(actor): identity_id}
+    updated["identity_roles"] = {**current.get("identity_roles", {}), identity_id: actor}
     updated["cursor_called"] = False
     updated["approved_by_requester"] = False
+    if state != "NEXT_TASK":
+        updated["delivery"] = "mock"
     return _frozen(updated)
 
 
@@ -111,14 +177,20 @@ def launch(packet: dict) -> None:
     raise CollaborationError("agent call is not enabled")
 
 
-def record_experience(store: dict, *, signature: str, outcome: str, lesson: str) -> dict:
+def record_experience(store: dict, *, signature: str, outcome: str, lesson: str = "", **dna: str) -> dict:
     if outcome not in {"success", "failure"}:
         raise CollaborationError("experience outcome is invalid")
+    fields = {name: str(dna.get(name) or "") for name in DNA_FIELDS}
+    if lesson and not fields["resolution"]:
+        fields["resolution"] = lesson
+    if outcome == "failure" and not all(fields.values()):
+        raise CollaborationError("failure experience is incomplete")
     experiences = [*store.get("experiences", []), {
+        "schema_version": DNA_SCHEMA,
         "signature": signature,
         "outcome": outcome,
-        "lesson": lesson,
         "prevent": outcome == "failure",
+        **fields,
     }]
     store["experiences"] = experiences
     return store
@@ -127,24 +199,82 @@ def record_experience(store: dict, *, signature: str, outcome: str, lesson: str)
 def recurrence_blocked(store: dict, signature: str) -> str | None:
     for item in store.get("experiences") or []:
         if item.get("signature") == signature and item.get("prevent"):
-            return str(item.get("lesson") or "")
+            return str(item.get("resolution") or "")
     return None
 
 
+def assess_evidence(evidence: dict) -> dict:
+    sha = str(evidence.get("commit_sha") or "")
+    artifact = str(evidence.get("artifact_sha256") or "")
+    files = [str(item) for item in evidence.get("files") or []]
+    if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
+        raise CollaborationError("commit sha is not evidence")
+    if not files or any(not item.strip() for item in files):
+        raise CollaborationError("changed files are required")
+    if len(artifact) != 64 or any(char not in "0123456789abcdef" for char in artifact):
+        raise CollaborationError("artifact hash is not evidence")
+    if evidence.get("engine") == "mock" and evidence.get("delivery") == "real":
+        raise CollaborationError("mock result is not real delivery")
+    observed = evidence.get("observed")
+    if observed not in {"fixture", "git"}:
+        raise CollaborationError("evidence source is required")
+    return {
+        "commit_sha": sha,
+        "files": files,
+        "test_result": evidence.get("test_result"),
+        "artifact_sha256": artifact,
+        "observed": observed,
+        "delivery": "real" if observed == "git" else "mock",
+    }
+
+
+def review_tests(document: dict, *, roster: dict, identity_id: str, secret: str, passed: bool, evidence: dict | None = None) -> dict:
+    """Auditor records a test result. Failure becomes FIX_REQUEST. Passing evidence can close the task."""
+    role = authenticate(roster, identity_id, secret)
+    if role != AUDITOR:
+        raise CollaborationError("auditor role is required")
+    current = document
+    if current["state"] == "REVIEW_REQUEST":
+        current = act(current, "AUDIT_REVIEW", roster=roster, identity_id=identity_id, secret=secret)
+    if not passed:
+        if current["state"] != "AUDIT_REVIEW":
+            raise CollaborationError(f"{current['state']} cannot move to FIX_REQUEST")
+        failed = act(current, "FIX_REQUEST", roster=roster, identity_id=identity_id, secret=secret)
+        failed["delivery"] = "mock"
+        return _frozen(failed)
+    checked = assess_evidence(evidence or {})
+    if current["state"] != "AUDIT_REVIEW":
+        raise CollaborationError(f"{current['state']} cannot move to NEXT_TASK")
+    closed = act(current, "NEXT_TASK", roster=roster, identity_id=identity_id, secret=secret)
+    closed["evidence"] = checked
+    closed["delivery"] = checked["delivery"]
+    return _frozen(closed)
+
+
 def accept_once(store: dict, document: dict) -> dict:
-    key = f"{document['task_id']}:{document['comment_id']}"
-    seen = [str(item) for item in store.get("seen") or []]
-    if key in seen:
-        raise CollaborationError("work already accepted")
+    key = _slot(document)
+    tasks = store.setdefault("tasks", {})
+    if key in tasks:
+        previous = tasks[key]
+        same = previous.get("comment_id") == document["comment_id"] and previous.get("objective") == document["objective"]
+        raise CollaborationError("work already accepted" if same else "task id already exists in this repository")
     if int(document.get("poll_seconds") or 0) != POLL_SECONDS:
         raise CollaborationError("intake interval is not 300 seconds")
-    store.setdefault("tasks", {})[document["task_id"]] = document
-    store["seen"] = [*seen, key]
+    tasks[key] = document
+    store["seen"] = [*store.get("seen", []), key]
     store["poll_seconds"] = POLL_SECONDS
     return store
 
 
-def mock_cycle(document: dict, store: dict, *, failure_signature: str | None = None) -> dict:
+def accept_stored(path: Path, document: dict) -> dict:
+    def change(store: dict) -> dict:
+        accept_once(store, document)
+        return document
+
+    return commit_store(path, change)
+
+
+def mock_cycle(document: dict, store: dict, *, roster: dict, failure_signature: str | None = None) -> dict:
     """Walk one collaboration cycle with a mock implementer. Cursor is not started."""
     _frozen(document)
     lesson = recurrence_blocked(store, failure_signature or "")
@@ -153,42 +283,63 @@ def mock_cycle(document: dict, store: dict, *, failure_signature: str | None = N
             "execution": "prevented",
             "cursor_called": False,
             "engine": "mock",
+            "delivery": "mock",
             "task_id": document["task_id"],
             "lesson": lesson,
             "states": [document["state"]],
         }
     states = [document["state"]]
     current = document
-    for state, actor in (
-        ("TASK_ACCEPTED", IMPLEMENTER),
-        ("IMPLEMENTING", IMPLEMENTER),
-        ("TESTING", IMPLEMENTER),
-        ("REVIEW_REQUEST", IMPLEMENTER),
-        ("AUDIT_REVIEW", AUDITOR),
-        ("NEXT_TASK", AUDITOR),
+    for state, identity_id, secret in (
+        ("TASK_ACCEPTED", "worker", "worker-local"),
+        ("IMPLEMENTING", "worker", "worker-local"),
+        ("TESTING", "worker", "worker-local"),
+        ("REVIEW_REQUEST", "worker", "worker-local"),
+        ("AUDIT_REVIEW", "auditor", "auditor-local"),
+        ("NEXT_TASK", "auditor", "auditor-local"),
     ):
-        current = transition(current, state, actor=actor)
+        current = act(current, state, roster=roster, identity_id=identity_id, secret=secret)
         states.append(current["state"])
     handoff = cursor_handoff(current)
     result = {
         "execution": "mock",
         "cursor_called": False,
         "engine": "mock",
+        "delivery": "mock",
+        "final": True,
         "task_id": current["task_id"],
         "repository": current["repository"],
         "state": current["state"],
         "states": states,
         "handoff": handoff,
     }
-    record_experience(store, signature=f"mock:{current['task_id']}", outcome="success", lesson="mock cycle is not delivery")
-    _append_result(store, result)
-    store.setdefault("tasks", {})[current["task_id"]] = current
+    record_experience(
+        store,
+        signature=f"mock:{current['task_id']}",
+        outcome="success",
+        lesson="mock cycle is not delivery",
+        cause="rehearsal",
+        conditions="billing block is not verified",
+        scope=current["repository"],
+        counterexample="a git-observed commit with passing tests",
+        prevention_test="test_three_tracks_mock_cycle_without_calling_agent",
+    )
+    _append_final(store, result)
+    store.setdefault("tasks", {})[_slot(current)] = current
     return result
 
 
 def save_store(path: Path, store: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"schema_version": STORE_SCHEMA, "experiences": [], "results": [], "seen": [], "tasks": {}, **store}
+    body = {
+        "schema_version": STORE_SCHEMA,
+        "experiences": [],
+        "results": [],
+        "recoveries": [],
+        "seen": [],
+        "tasks": {},
+        **store,
+    }
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     temporary.replace(path)
@@ -196,34 +347,90 @@ def save_store(path: Path, store: dict) -> None:
 
 def load_store(path: Path) -> dict:
     if not path.is_file():
-        return {"schema_version": STORE_SCHEMA, "experiences": [], "results": [], "seen": [], "tasks": {}}
+        return {"schema_version": STORE_SCHEMA, "experiences": [], "results": [], "recoveries": [], "seen": [], "tasks": {}}
     document = json.loads(path.read_text(encoding="utf-8"))
     if document.get("schema_version") != STORE_SCHEMA:
         raise CollaborationError("collaboration store schema is invalid")
+    document.setdefault("recoveries", [])
+    document.setdefault("results", [])
+    document.setdefault("tasks", {})
     return document
 
 
+def commit_store(path: Path, change) -> dict:
+    """Apply one store change under an exclusive lock so concurrent writers do not drop records."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_suffix(".lock")
+    descriptor = None
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            descriptor = os.open(str(lock), flags)
+            os.write(descriptor, f"{os.getpid()}\n".encode("ascii"))
+            break
+        except FileExistsError:
+            if _lock_is_stale(lock):
+                discard_stale_lock_object(lock)
+            else:
+                time.sleep(0.01)
+    if descriptor is None:
+        raise CollaborationError("collaboration store lock busy")
+    try:
+        store = load_store(path)
+        result = change(store)
+        save_store(path, store)
+        return result
+    finally:
+        os.close(descriptor)
+        release_owned_lock(lock, f"{os.getpid()}\n")
+
+
 def resume(path: Path, task_id: str) -> dict:
-    """Continue a saved cycle once. A finished result is not written again."""
-    store = load_store(path)
-    existing = [item for item in store.get("results") or [] if item.get("task_id") == task_id]
-    if existing:
-        return {**existing[-1], "resumed": True, "duplicated": False}
-    current = dict(store.get("tasks", {})[task_id])
-    state = _next_state(current["state"])
-    advanced = transition(current, state, actor=_actor_for(state))
-    store["tasks"][task_id] = advanced
-    result = {
-        "execution": "recovered",
-        "cursor_called": False,
-        "engine": "mock",
-        "task_id": task_id,
-        "state": advanced["state"],
-        "duplicated": False,
-    }
-    _append_result(store, result)
-    save_store(path, store)
-    return result
+    """Continue a saved cycle toward NEXT_TASK. Intermediate steps are not final results."""
+
+    def change(store: dict) -> dict:
+        finals = [item for item in store.get("results") or [] if item.get("task_id") == task_id and item.get("final")]
+        if finals:
+            return {**finals[-1], "resumed": True, "duplicated": False}
+        matches = [item for item in store.get("tasks", {}).values() if item.get("task_id") == task_id]
+        if len(matches) != 1:
+            raise CollaborationError("task storage is ambiguous")
+        current = dict(matches[0])
+        state = _next_state(current["state"])
+        role = _actor_for(state)
+        identity_id = _identity_for_role(store, role)
+        advanced = transition(current, state, actor=role, identity_id=identity_id)
+        store["tasks"][_slot(advanced)] = advanced
+        if advanced["state"] == "NEXT_TASK":
+            result = {
+                "execution": "mock",
+                "cursor_called": False,
+                "engine": "mock",
+                "delivery": "mock",
+                "final": True,
+                "task_id": task_id,
+                "state": advanced["state"],
+                "duplicated": False,
+            }
+            _append_final(store, result)
+            return result
+        recovery = {
+            "execution": "recovered",
+            "cursor_called": False,
+            "engine": "mock",
+            "delivery": "mock",
+            "final": False,
+            "task_id": task_id,
+            "state": advanced["state"],
+            "duplicated": False,
+        }
+        store.setdefault("recoveries", []).append(recovery)
+        return recovery
+
+    return commit_store(path, change)
 
 
 def _next_state(state: str) -> str:
@@ -233,6 +440,7 @@ def _next_state(state: str) -> str:
         "IMPLEMENTING": "TESTING",
         "TESTING": "REVIEW_REQUEST",
         "REVIEW_REQUEST": "AUDIT_REVIEW",
+        "AUDIT_REVIEW": "NEXT_TASK",
         "FIX_REQUEST": "IMPLEMENTING",
     }
     if state not in order:
@@ -246,24 +454,39 @@ def _actor_for(state: str) -> str:
     return IMPLEMENTER
 
 
-def _append_result(store: dict, result: dict) -> None:
+def _identity_for_role(store: dict, role: str) -> str:
+    matches = [key for key, item in (store.get("roster") or {}).items() if item.get("role") == role]
+    if len(matches) != 1:
+        raise CollaborationError("required identity is not bound")
+    return matches[0]
+
+
+def _append_final(store: dict, result: dict) -> None:
     results = store.setdefault("results", [])
-    if any(item.get("task_id") == result["task_id"] and item.get("state") == result.get("state") for item in results):
+    if any(item.get("task_id") == result["task_id"] and item.get("final") for item in results):
         raise CollaborationError("result already recorded")
     results.append(result)
 
 
-def _require_actor(document: dict, state: str, actor: str) -> None:
+def _require_actor(document: dict, state: str, actor: str, identity_id: str) -> None:
+    if not identity_id:
+        raise CollaborationError("identity is not authenticated")
+    roles = document.get("identity_roles", {})
+    if identity_id in roles and roles[identity_id] != actor:
+        raise CollaborationError("identity cannot hold two roles")
     if actor in REQUESTERS or actor == document["requester"]:
         raise CollaborationError("requester cannot implement or verify")
     if state in IMPLEMENT_STATES and actor != IMPLEMENTER:
         raise CollaborationError("implementer role is required")
     if state in AUDIT_STATES and actor != AUDITOR:
         raise CollaborationError("auditor role is required")
-    if state in AUDIT_STATES and (IMPLEMENTER in document["acted"] and actor == IMPLEMENTER):
+    identities = document.get("identities", {})
+    if state in AUDIT_STATES and identity_id in {identities.get("requester"), identities.get("implementer")}:
         raise CollaborationError("auditor must be independent")
-    if state in AUDIT_STATES and document["requester"] in document["acted"] and actor == document["requester"]:
-        raise CollaborationError("auditor must be independent")
+
+
+def _slot(document: dict) -> str:
+    return f"{document['repository']}|{document['task_id']}"
 
 
 def _frozen(document: dict) -> dict:
@@ -277,6 +500,18 @@ def _frozen(document: dict) -> dict:
     return document
 
 
+def _digest(secret: str) -> str:
+    return sha256(secret.encode("utf-8")).hexdigest()
+
+
 def _signature(text: str) -> str:
-    kept = "".join(ch for ch in text.lower() if ch.isalnum())[:24]
+    kept = "".join(char for char in text.lower() if char.isalnum())[:24]
     return kept or "finding"
+
+
+def _role_key(actor: str) -> str:
+    if actor in REQUESTERS:
+        return "requester"
+    if actor == AUDITOR:
+        return "auditor"
+    return "implementer"

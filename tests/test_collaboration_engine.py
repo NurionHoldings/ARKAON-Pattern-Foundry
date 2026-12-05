@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -6,6 +7,10 @@ from apf.collaboration_engine import (
     POLL_SECONDS,
     CollaborationError,
     accept_once,
+    accept_stored,
+    act,
+    assess_evidence,
+    authenticate,
     cursor_handoff,
     discover,
     launch,
@@ -14,22 +19,36 @@ from apf.collaboration_engine import (
     open_request,
     record_experience,
     recurrence_blocked,
+    register_from_comment,
+    register_member,
     resume,
+    review_tests,
     save_store,
-    transition,
+    standard_roster,
 )
 from apf.development_delegation import BILLING_BLOCK_VERIFIED
 
 TRACKS = (
-    ("requester-eternion", "ledger-017-foundry", "NurionHoldings/ARKAON-Pattern-Foundry", "feat/image-quality-guard"),
-    ("requester-eternion", "ledger-017-studio", "NurionHoldings/ARKAON-Document-Studio", "feat/design-quality-v4"),
-    ("requester-arkaon", "ledger-017-promo", "NurionHoldings/ARKAON-Promotion-Engine", "feat/promotion-network-v4"),
+    ("eternion", "eternion-local", "ledger-017-foundry", "NurionHoldings/ARKAON-Pattern-Foundry", "feat/image-quality-guard"),
+    ("eternion", "eternion-local", "ledger-017-studio", "NurionHoldings/ARKAON-Document-Studio", "feat/design-quality-v4"),
+    ("arkaon", "arkaon-local", "ledger-017-promo", "NurionHoldings/ARKAON-Promotion-Engine", "feat/promotion-network-v4"),
 )
+FAILURE = {
+    "cause": "operator_approved was treated as a grant",
+    "conditions": "the flag is true and no local grant is stored",
+    "resolution": "flag is not a grant",
+    "scope": "NurionHoldings/ARKAON-Pattern-Foundry",
+    "counterexample": "a 64 character digest present in the local grant store",
+    "prevention_test": "test_operator_approved_flag_cannot_bypass_the_grant",
+}
 
 
-def request(task_id="ledger-017", comment_id=7430543321, requester="requester-eternion", **extra):
+def request(roster=None, task_id="ledger-018", comment_id=18, identity_id="eternion", secret="eternion-local", **extra):
+    roster = standard_roster() if roster is None else roster
     body = dict(
-        requester=requester,
+        roster=roster,
+        identity_id=identity_id,
+        secret=secret,
         task_id=task_id,
         repository="NurionHoldings/ARKAON-Pattern-Foundry",
         branch="feat/image-quality-guard",
@@ -41,74 +60,164 @@ def request(task_id="ledger-017", comment_id=7430543321, requester="requester-et
 
 
 class CollaborationEngineTests(unittest.TestCase):
-    def test_roles_stay_separated_and_hold_flags_cannot_widen(self):
+    def test_identity_is_authenticated_and_cannot_hold_two_roles(self):
         self.assertFalse(BILLING_BLOCK_VERIFIED)
-        document = request()
+        roster = standard_roster()
         with self.assertRaises(CollaborationError):
-            transition(document, "TASK_ACCEPTED", actor="requester-eternion")
-        accepted = transition(document, "TASK_ACCEPTED", actor="implementer")
+            register_from_comment("role: auditor")
         with self.assertRaises(CollaborationError):
-            transition(accepted, "IMPLEMENTING", actor="auditor")
+            register_member(roster, "eternion", "auditor", "other-secret")
+        with self.assertRaises(CollaborationError):
+            authenticate(roster, "eternion", "wrong")
+        document = request(roster)
+        with self.assertRaises(CollaborationError):
+            act(document, "TASK_ACCEPTED", roster=roster, identity_id="eternion", secret="eternion-local")
+        accepted = act(document, "TASK_ACCEPTED", roster=roster, identity_id="worker", secret="worker-local")
+        with self.assertRaises(CollaborationError):
+            act(accepted, "AUDIT_REVIEW", roster=roster, identity_id="worker", secret="worker-local")
         widened = dict(document)
         widened["model_download_allowed"] = True
         with self.assertRaises(CollaborationError):
-            transition(widened, "TASK_ACCEPTED", actor="implementer")
+            act(widened, "TASK_ACCEPTED", roster=roster, identity_id="worker", secret="worker-local")
 
-    def test_three_tracks_mock_cycle_without_calling_agent(self):
+    def test_same_task_number_cannot_cross_repositories_or_overwrite(self):
+        roster = standard_roster()
         store = {"experiences": [], "results": [], "seen": [], "tasks": {}}
-        results = []
-        for offset, (requester, task_id, repository, branch) in enumerate(TRACKS):
-            document = request(
-                task_id=task_id,
-                comment_id=7430543321 + offset,
-                requester=requester,
-                repository=repository,
-                branch=branch,
-            )
-            accept_once(store, document)
-            results.append(mock_cycle(document, store))
-        self.assertEqual([item["repository"] for item in results], [track[2] for track in TRACKS])
-        self.assertTrue(all(item["cursor_called"] is False and item["execution"] == "mock" for item in results))
-        self.assertEqual(results[0]["states"][-1], "NEXT_TASK")
+        first = request(roster, task_id="shared-number", repository="NurionHoldings/ARKAON-Pattern-Foundry", branch="feat/image-quality-guard")
+        second = request(
+            roster,
+            task_id="shared-number",
+            comment_id=19,
+            repository="NurionHoldings/ARKAON-Document-Studio",
+            branch="feat/design-quality-v4",
+            objective="스튜디오 작업을 따로 보관한다",
+        )
+        accept_once(store, first)
+        accept_once(store, second)
+        self.assertEqual(len(store["tasks"]), 2)
         with self.assertRaises(CollaborationError):
-            accept_once(store, request(task_id="ledger-017-foundry", comment_id=7430543321))
+            accept_once(store, request(roster, task_id="shared-number", objective="다른 목적으로 덮어쓴다"))
 
-    def test_arkaon_finding_cannot_verify_itself_and_a_failure_does_not_recur(self):
+    def test_concurrent_intake_keeps_every_repository_task(self):
+        roster = standard_roster()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cycle.json"
+            documents = [
+                request(roster, task_id=f"parallel-{item}", comment_id=100 + item, objective=f"동시 접수 {item}")
+                for item in range(8)
+            ]
+            errors = []
+
+            def intake(document):
+                try:
+                    accept_stored(path, document)
+                except CollaborationError as error:
+                    errors.append(str(error))
+
+            threads = [threading.Thread(target=intake, args=(document,)) for document in documents]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(load_store(path)["tasks"]), 8)
+
+    def test_restarts_reach_one_final_result(self):
+        roster = standard_roster()
+        document = act(
+            act(request(roster), "TASK_ACCEPTED", roster=roster, identity_id="worker", secret="worker-local"),
+            "IMPLEMENTING",
+            roster=roster,
+            identity_id="worker",
+            secret="worker-local",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cycle.json"
+            save_store(path, {"tasks": {f"{document['repository']}|{document['task_id']}": document}, "results": [], "recoveries": [], "roster": roster})
+            seen = []
+            for _ in range(8):
+                seen.append(resume(path, document["task_id"]))
+                if seen[-1].get("final"):
+                    break
+            self.assertEqual(seen[-1]["state"], "NEXT_TASK")
+            self.assertEqual(len(load_store(path)["results"]), 1)
+            self.assertGreaterEqual(len(load_store(path)["recoveries"]), 1)
+            self.assertTrue(all(item["final"] is False for item in load_store(path)["recoveries"]))
+            again = resume(path, document["task_id"])
+            self.assertTrue(again["resumed"])
+            self.assertEqual(len(load_store(path)["results"]), 1)
+
+    def test_failure_dna_blocks_recurrence_and_fix_request_can_be_reverified(self):
+        roster = standard_roster()
         finding = discover(
             "가중치 다운로드 없이 추론하지 않는다",
+            roster=roster,
+            identity_id="arkaon",
+            secret="arkaon-local",
             repository="NurionHoldings/ARKAON-Pattern-Foundry",
             branch="feat/image-quality-guard",
             comment_id=17,
         )
         self.assertEqual(finding["requester"], "requester-arkaon")
-        self.assertFalse(finding["approved_by_requester"])
-        with self.assertRaises(CollaborationError):
-            transition(finding, "AUDIT_REVIEW", actor="requester-arkaon")
         store = {"experiences": [], "results": []}
-        record_experience(store, signature="operator-approved-bypass", outcome="failure", lesson="flag is not a grant")
-        prevented = mock_cycle(finding, store, failure_signature="operator-approved-bypass")
-        self.assertEqual(prevented["execution"], "prevented")
-        self.assertEqual(prevented["lesson"], "flag is not a grant")
-        self.assertEqual(recurrence_blocked(store, "operator-approved-bypass"), "flag is not a grant")
-
-    def test_intake_interval_is_five_minutes_and_restart_does_not_duplicate(self):
-        self.assertEqual(POLL_SECONDS, 300)
-        document = request()
-        self.assertFalse(cursor_handoff(document)["ready"])
         with self.assertRaises(CollaborationError):
-            launch(cursor_handoff(document))
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cycle.json"
-            saved = transition(transition(document, "TASK_ACCEPTED", actor="implementer"), "IMPLEMENTING", actor="implementer")
-            save_store(path, {"tasks": {saved["task_id"]: saved}, "results": [], "seen": [], "experiences": []})
-            first = resume(path, saved["task_id"])
-            second = resume(path, saved["task_id"])
-            self.assertEqual(first["state"], "TESTING")
-            self.assertFalse(first["duplicated"])
-            self.assertTrue(second["resumed"])
-            self.assertEqual(len(load_store(path)["results"]), 1)
+            record_experience(store, signature="operator-approved-bypass", outcome="failure", lesson="flag is not a grant")
+        record_experience(store, signature="operator-approved-bypass", outcome="failure", **FAILURE)
+        prevented = mock_cycle(finding, store, roster=roster, failure_signature="operator-approved-bypass")
+        self.assertEqual(prevented["execution"], "prevented")
+        self.assertEqual(prevented["delivery"], "mock")
+        self.assertEqual(recurrence_blocked(store, "operator-approved-bypass"), "flag is not a grant")
+        current = finding
+        for state in ("TASK_ACCEPTED", "IMPLEMENTING", "TESTING", "REVIEW_REQUEST"):
+            current = act(current, state, roster=roster, identity_id="worker", secret="worker-local")
+        failed = review_tests(current, roster=roster, identity_id="auditor", secret="auditor-local", passed=False)
+        self.assertEqual(failed["state"], "FIX_REQUEST")
+        current = failed
+        for state in ("IMPLEMENTING", "TESTING", "REVIEW_REQUEST"):
+            current = act(current, state, roster=roster, identity_id="worker", secret="worker-local")
+        evidence = assess_evidence({
+            "commit_sha": "500db53d52b846f2f9671c4ca133b2f5e99d3683",
+            "files": ["src/apf/collaboration_engine.py"],
+            "test_result": "passed",
+            "artifact_sha256": "a" * 64,
+            "observed": "fixture",
+            "engine": "mock",
+        })
+        self.assertEqual(evidence["delivery"], "mock")
+        with self.assertRaises(CollaborationError):
+            assess_evidence({**evidence, "engine": "mock", "delivery": "real", "observed": "fixture"})
+        closed = review_tests(current, roster=roster, identity_id="auditor", secret="auditor-local", passed=True, evidence={
+            "commit_sha": "500db53d52b846f2f9671c4ca133b2f5e99d3683",
+            "files": ["src/apf/collaboration_engine.py"],
+            "test_result": "passed",
+            "artifact_sha256": "a" * 64,
+            "observed": "fixture",
+        })
+        self.assertEqual(closed["state"], "NEXT_TASK")
+        self.assertEqual(closed["delivery"], "mock")
 
-    def test_receive_watcher_stays_separate(self):
+    def test_three_tracks_mock_cycle_without_calling_agent(self):
+        roster = standard_roster()
+        store = {"experiences": [], "results": [], "seen": [], "tasks": {}}
+        results = []
+        for offset, (identity_id, secret, task_id, repository, branch) in enumerate(TRACKS):
+            document = request(
+                roster,
+                identity_id=identity_id,
+                secret=secret,
+                task_id=task_id,
+                comment_id=7430543321 + offset,
+                repository=repository,
+                branch=branch,
+            )
+            accept_once(store, document)
+            results.append(mock_cycle(document, store, roster=roster))
+        self.assertEqual([item["repository"] for item in results], [track[3] for track in TRACKS])
+        self.assertTrue(all(item["cursor_called"] is False and item["execution"] == "mock" and item["delivery"] == "mock" for item in results))
+        self.assertEqual(POLL_SECONDS, 300)
+        self.assertFalse(cursor_handoff(request(roster))["ready"])
+        with self.assertRaises(CollaborationError):
+            launch(cursor_handoff(request(roster)))
         source = Path(__file__).resolve().parents[1].joinpath("scripts", "development-watch.py").read_text(encoding="utf-8")
         self.assertNotIn("collaboration_engine", source)
         self.assertNotIn("agent -p", source)
