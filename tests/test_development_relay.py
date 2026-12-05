@@ -1,6 +1,10 @@
 import os
+import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -237,6 +241,47 @@ class DevelopmentRelayTests(unittest.TestCase):
             locked_update(root / "queue.json", remember)
             self.assertEqual(load_queue(root / "queue.json")["history"][0]["task_id"], "ledger-005")
             self.assertFalse(lock.exists())
+            body = "\n".join((
+                "state: TASK_REQUEST",
+                "task_id: ledger-026",
+                "repository: NurionHoldings/ARKAON-Pattern-Foundry",
+                "branch: feat/image-quality-guard",
+                "cursor_auto_execute: false",
+            ))
+            approval, grants = local(body, 91, task_id="ledger-026")
+            queue = load_queue(root / "unused-reuse.json")
+            ingest([comment(91, body)], queue, approval=approval, now=NOW, grants=grants)
+            self.assertIn(approval["digest"], queue["used_approvals"])
+            save_grants(root / "grants.json", [approval])
+            save_queue(root / "queue.json", queue)
+            (root / "body.txt").write_text(body, encoding="utf-8")
+            probe = subprocess.run(
+                [sys.executable, "-c", textwrap.dedent("""
+                    import sys
+                    from datetime import datetime
+                    from pathlib import Path
+                    sys.path.insert(0, sys.argv[1])
+                    from apf.development_relay import grant, ingest, load_grants, load_queue
+                    root = Path(sys.argv[2])
+                    queue = load_queue(root / "queue.json")
+                    queue["seen_comments"] = []
+                    grants = set()
+                    approvals = load_grants(root / "grants.json")
+                    for item in approvals:
+                        grant(grants, item)
+                    body = (root / "body.txt").read_text(encoding="utf-8")
+                    now = datetime.fromisoformat(sys.argv[3])
+                    ingest([{"id": 91, "author": "NurionHoldings", "body": body}], queue, approval=approvals[0], now=now, grants=grants)
+                    print(queue["failures"][-1]["reason"])
+                """), str(Path(__file__).resolve().parents[1] / "src"), str(root), NOW.isoformat()],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"), "PYTHONIOENCODING": "utf-8"},
+            )
+            self.assertEqual(probe.stdout.strip(), "approval already used", probe.stderr)
             busy = (root / "other.json").with_suffix(".lock")
             busy.write_text(f"{os.getpid()}\n", encoding="ascii")
             with self.assertRaises(RelayError):

@@ -22,9 +22,13 @@ from apf.collaboration_engine import (
     record_experience,
     recurrence_blocked,
     incident_applies,
+    install_trusted_roster,
+    learning_report,
     register_from_comment,
     register_member,
+    require_trusted_roster,
     resume,
+    reuse_lesson,
     review_tests,
     save_store,
     standard_roster,
@@ -266,6 +270,53 @@ class CollaborationEngineTests(unittest.TestCase):
             self.assertTrue(verified["verified"])
             with self.assertRaises(CollaborationError):
                 verify_commit_evidence(repo, commit_sha="a" * 40, files=["note.txt"])
+
+    def test_fixture_roster_is_not_authentication_and_one_lesson_transfers(self):
+        with self.assertRaises(CollaborationError):
+            require_trusted_roster(standard_roster())
+        with tempfile.TemporaryDirectory() as directory:
+            roster = {"__meta__": {"source": "operator-local"}}
+            register_member(roster, "worker", "implementer", "worker-local")
+            installed = install_trusted_roster(Path(directory) / "roster.json", roster)
+            self.assertEqual(installed["source"], "operator-local")
+            self.assertNotIn("worker-local", Path(directory).joinpath("roster.json").read_text(encoding="utf-8"))
+        store = {"experiences": []}
+        record_experience(store, outcome="failure", **CONTINUE_INCIDENT)
+        reused = reuse_lesson(
+            store,
+            signature=CONTINUE_INCIDENT["signature"],
+            conditions=CONTINUE_INCIDENT["conditions"],
+            scope=CONTINUE_INCIDENT["scope"],
+            action="external-test-command",
+            project="NurionHoldings/ARKAON-Promotion-Engine",
+        )
+        self.assertTrue(reused["prevented"])
+        self.assertEqual(reused["delivery"], "decision")
+        self.assertFalse(reused["cursor_called"])
+        counterexample = reuse_lesson(
+            store,
+            signature=CONTINUE_INCIDENT["signature"],
+            conditions=CONTINUE_INCIDENT["conditions"],
+            scope=CONTINUE_INCIDENT["scope"],
+            action="fixed-profile",
+            project="NurionHoldings/ARKAON-Document-Studio",
+        )
+        self.assertFalse(counterexample["prevented"])
+        self.assertEqual(counterexample["execution"], "counterexample")
+        other_scope = reuse_lesson(
+            store,
+            signature=CONTINUE_INCIDENT["signature"],
+            conditions=CONTINUE_INCIDENT["conditions"],
+            scope="live homepage",
+            action="external-test-command",
+            project="NurionHoldings/ARKAON-Pattern-Foundry",
+        )
+        self.assertEqual(other_scope["execution"], "not-applicable")
+        report = learning_report(reused=reused["prevented"])
+        self.assertEqual(report["reused_on_another_project"], "one-case")
+        self.assertEqual(report["judgment_accuracy"], "unverified")
+        self.assertEqual(report["design_quality"], "unverified")
+        self.assertEqual(report["autonomous_development"], "blocked")
 
 
 if __name__ == "__main__":

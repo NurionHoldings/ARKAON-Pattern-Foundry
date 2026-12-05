@@ -48,12 +48,34 @@ class CollaborationError(ValueError):
 
 def standard_roster() -> dict:
     """Local test roster. Secrets here are fixtures, not account credentials."""
-    roster: dict = {}
+    roster: dict = {"__meta__": {"source": "fixture"}}
     register_member(roster, "eternion", "requester-eternion", "eternion-local")
     register_member(roster, "arkaon", "requester-arkaon", "arkaon-local")
     register_member(roster, "worker", "implementer", "worker-local")
     register_member(roster, "auditor", "auditor", "auditor-local")
     return roster
+
+
+def require_trusted_roster(roster: dict) -> dict:
+    """A fixture roster can rehearse a cycle. It cannot authenticate an operator."""
+    meta = roster.get("__meta__") if isinstance(roster, dict) else None
+    if not isinstance(meta, dict) or meta.get("source") != "operator-local":
+        raise CollaborationError("fixture roster is not authentication")
+    return roster
+
+
+def install_trusted_roster(path: Path, roster: dict) -> dict:
+    require_trusted_roster(roster)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "schema_version": "arkaon.collaboration-roster/1",
+        "source": "operator-local",
+        "members": {key: value for key, value in roster.items() if key != "__meta__"},
+    }
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    temporary.replace(path)
+    return body
 
 
 def register_member(roster: dict, identity_id: str, role: str, secret: str) -> dict:
@@ -213,6 +235,45 @@ def recurrence_blocked(store: dict, signature: str) -> str | None:
         if item.get("signature") == signature and item.get("prevent"):
             return str(item.get("resolution") or "")
     return None
+
+
+DANGEROUS_ACTIONS = frozenset({"external-test-command", "restore-from-head"})
+
+
+def reuse_lesson(store: dict, *, signature: str, conditions: str, scope: str, action: str, project: str) -> dict:
+    """Apply one recorded incident to another project only when its conditions and scope match."""
+    lesson = incident_applies(store, signature, conditions=conditions, scope=scope)
+    prevented = lesson is not None and action in DANGEROUS_ACTIONS
+    if lesson is None:
+        execution = "not-applicable"
+    elif prevented:
+        execution = "prevented"
+    else:
+        execution = "counterexample"
+    return {
+        "prevented": prevented,
+        "project": project,
+        "lesson": lesson,
+        "action": action,
+        "execution": execution,
+        "cursor_called": False,
+        "delivery": "decision",
+    }
+
+
+def learning_report(*, reused: bool) -> dict:
+    """One prevented recurrence is not a measure of judgment accuracy or design quality."""
+    return {
+        "problem_recorded": "partial",
+        "solution_derived": "partial",
+        "implemented_and_tested": "partial",
+        "failure_analysis": "partial",
+        "experience_stored": "partial",
+        "reused_on_another_project": "one-case" if reused else "unverified",
+        "judgment_accuracy": "unverified",
+        "design_quality": "unverified",
+        "autonomous_development": "blocked",
+    }
 
 
 def incident_applies(store: dict, signature: str, *, conditions: str, scope: str) -> str | None:

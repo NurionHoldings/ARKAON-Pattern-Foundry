@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from pathlib import Path
 
 ORIGIN = (
     "<main data-brand=\"arkaon\" data-route=\"preview\">"
@@ -67,4 +68,107 @@ def rehearse(document: str = ORIGIN) -> dict:
         "returned": snapshot(document) == origin_hash,
         "origin": origin_hash,
         "variants": variants,
+    }
+
+
+SURFACES = {
+    "day": ("#f8fafc", "#14532d"),
+    "night": ("#052e16", "#ecfdf5"),
+    "compact": ("#f8fafc", "#14532d"),
+    "wide": ("#f8fafc", "#14532d"),
+}
+
+
+def _channel(value: int) -> float:
+    color = value / 255
+    return color / 12.92 if color <= 0.04045 else ((color + 0.055) / 1.055) ** 2.4
+
+
+def contrast_ratio(background: str, text: str) -> float:
+    def luminance(color: str) -> float:
+        red, green, blue = (int(color[index:index + 2], 16) for index in (1, 3, 5))
+        return 0.2126 * _channel(red) + 0.7152 * _channel(green) + 0.0722 * _channel(blue)
+
+    lighter, darker = sorted((luminance(background), luminance(text)))
+    return (darker + 0.05) / (lighter + 0.05)
+
+
+def document_html(token: dict | None = None) -> str:
+    """Build one isolated preview page. The copy and link stay on the fixture."""
+    name = "origin" if token is None else str(token["name"])
+    layout = "stack" if token is None else str(token["layout"])
+    background, text = SURFACES[name if token is not None else "day"]
+    direction = "row" if layout == "wide" else "column"
+    width = "360px" if layout == "compact" else "720px"
+    return f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시험 상품</title>
+<style>
+body {{ margin: 0; background: {background}; color: {text}; font-family: sans-serif; }}
+main {{ display: flex; flex-direction: {direction}; gap: 16px; max-width: {width}; padding: 24px; }}
+a {{ color: {text}; min-height: 44px; }}
+@media (max-width: 700px) {{ main {{ flex-direction: column; }} }}
+@media (min-width: 960px) {{ main {{ flex-direction: row; gap: 24px; }} }}
+</style>
+</head>
+<body>
+<main data-brand="arkaon" data-route="preview" data-variant="{name}">
+<h1>시험 상품</h1>
+<a href="https://example.com/item">안내</a>
+</main>
+</body>
+</html>
+"""
+
+
+def render_isolated(directory: Path, source: str = ORIGIN) -> dict:
+    """Write preview files in a caller-supplied directory and restore that directory's origin on failure."""
+    if not directory.is_dir():
+        raise ChameleonError("preview directory is missing")
+    origin_path = directory / "origin.html"
+    before = origin_path.read_bytes() if origin_path.is_file() else None
+    if before is None:
+        origin_path.write_text(document_html(), encoding="utf-8")
+        before = origin_path.read_bytes()
+    names = [token["name"] for token in TOKENS]
+    protected = "<script" in source or "payment" in source.lower() or "password" in source.lower()
+    variants = []
+    try:
+        if protected:
+            raise ChameleonError("protected content cannot be varied")
+        for token in TOKENS:
+            page = document_html(token)
+            invariants(source if "시험 상품" in source else ORIGIN, page)
+            background, text = SURFACES[token["name"]]
+            if contrast_ratio(background, text) < 4.5:
+                raise ChameleonError("contrast failed")
+            if "@media (max-width: 700px)" not in page or "@media (min-width: 960px)" not in page:
+                raise ChameleonError("viewport css is missing")
+            (directory / f"variant-{token['name']}.html").write_text(page, encoding="utf-8")
+            variants.append({"name": token["name"], "hash": snapshot(page), "contrast": round(contrast_ratio(background, text), 2)})
+    except ChameleonError:
+        for name in names:
+            (directory / f"variant-{name}.html").unlink(missing_ok=True)
+        origin_path.write_bytes(before)
+        return {
+            "execution": "isolated",
+            "delivery": "isolated-file",
+            "rolled_back": True,
+            "returned": origin_path.read_bytes() == before,
+            "variants": [],
+            "design_score": None,
+        }
+    return {
+        "execution": "isolated",
+        "delivery": "isolated-file",
+        "rolled_back": False,
+        "returned": origin_path.read_bytes() == before,
+        "origin_hash": snapshot(origin_path.read_text(encoding="utf-8")),
+        "variants": variants,
+        "design_score": None,
+        "mobile_rule": True,
+        "desktop_rule": True,
     }

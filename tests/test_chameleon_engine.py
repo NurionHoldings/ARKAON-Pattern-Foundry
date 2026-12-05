@@ -1,6 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
 
-from apf.chameleon_engine import ORIGIN, ChameleonError, rehearse, snapshot, vary
+from apf.chameleon_engine import ORIGIN, ChameleonError, rehearse, render_isolated, snapshot, vary
 
 
 class ChameleonEngineTests(unittest.TestCase):
@@ -20,6 +22,30 @@ class ChameleonEngineTests(unittest.TestCase):
         self.assertTrue(result["rolled_back"])
         self.assertTrue(result["returned"])
         self.assertEqual(result["variants"], [])
+
+    def test_isolated_html_keeps_contrast_viewports_and_restores_origin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            origin = root / "origin.html"
+            origin.write_text("KEEP", encoding="utf-8")
+            failed = render_isolated(root, ORIGIN + "<script>")
+            self.assertTrue(failed["rolled_back"])
+            self.assertTrue(failed["returned"])
+            self.assertEqual(origin.read_text(encoding="utf-8"), "KEEP")
+            self.assertEqual(list(root.glob("variant-*.html")), [])
+            self.assertIsNone(failed["design_score"])
+            rendered = render_isolated(root)
+            self.assertEqual(rendered["delivery"], "isolated-file")
+            self.assertIsNone(rendered["design_score"])
+            self.assertEqual(len(rendered["variants"]), 4)
+            self.assertTrue(rendered["returned"])
+            self.assertEqual(origin.read_text(encoding="utf-8"), "KEEP")
+            self.assertTrue(all(item["contrast"] >= 4.5 for item in rendered["variants"]))
+            page = (root / "variant-wide.html").read_text(encoding="utf-8")
+            self.assertIn("@media (max-width: 700px)", page)
+            self.assertIn("@media (min-width: 960px)", page)
+            self.assertIn("시험 상품", page)
+            self.assertIn("https://example.com/item", page)
 
 
 if __name__ == "__main__":
