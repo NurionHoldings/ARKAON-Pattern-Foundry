@@ -233,7 +233,8 @@ def locked_update(path: Path, change) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(".lock")
     descriptor = None
-    for _ in range(200):
+    deadline = time.time() + 10
+    while time.time() < deadline:
         try:
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
             if hasattr(os, "O_BINARY"):
