@@ -138,16 +138,22 @@ class CollaborationEngineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cycle.json"
             save_store(path, {"tasks": {f"{document['repository']}|{document['task_id']}": document}, "results": [], "recoveries": [], "roster": roster})
+            with self.assertRaises(CollaborationError):
+                resume(path, document["task_id"], roster=roster, identity_id="worker", secret="wrong")
+            with self.assertRaises(CollaborationError):
+                resume(path, document["task_id"], roster=roster, identity_id="auditor", secret="auditor-local")
             seen = []
             for _ in range(8):
-                seen.append(resume(path, document["task_id"]))
+                current = next(item for item in load_store(path)["tasks"].values() if item["task_id"] == document["task_id"])
+                identity_id, secret = ("auditor", "auditor-local") if current["state"] in {"REVIEW_REQUEST", "AUDIT_REVIEW"} else ("worker", "worker-local")
+                seen.append(resume(path, document["task_id"], roster=roster, identity_id=identity_id, secret=secret))
                 if seen[-1].get("final"):
                     break
             self.assertEqual(seen[-1]["state"], "NEXT_TASK")
             self.assertEqual(len(load_store(path)["results"]), 1)
             self.assertGreaterEqual(len(load_store(path)["recoveries"]), 1)
             self.assertTrue(all(item["final"] is False for item in load_store(path)["recoveries"]))
-            again = resume(path, document["task_id"])
+            again = resume(path, document["task_id"], roster=roster, identity_id="auditor", secret="auditor-local")
             self.assertTrue(again["resumed"])
             self.assertEqual(len(load_store(path)["results"]), 1)
 

@@ -139,11 +139,11 @@ def discover(finding: str, *, roster: dict, identity_id: str, secret: str, repos
 
 
 def act(document: dict, state: str, *, roster: dict, identity_id: str, secret: str) -> dict:
-    role = authenticate(roster, identity_id, secret)
-    return transition(document, state, actor=role, identity_id=identity_id)
+    return transition(document, state, roster=roster, identity_id=identity_id, secret=secret)
 
 
-def transition(document: dict, state: str, *, actor: str, identity_id: str) -> dict:
+def transition(document: dict, state: str, *, roster: dict, identity_id: str, secret: str) -> dict:
+    actor = authenticate(roster, identity_id, secret)
     current = _frozen(document)
     if state not in TRANSITIONS[current["state"]]:
         raise CollaborationError(f"{current['state']} cannot move to {state}")
@@ -450,8 +450,8 @@ def commit_store(path: Path, change) -> dict:
         release_owned_lock(lock, f"{os.getpid()}\n")
 
 
-def resume(path: Path, task_id: str) -> dict:
-    """Continue a saved cycle toward NEXT_TASK. Intermediate steps are not final results."""
+def resume(path: Path, task_id: str, *, roster: dict, identity_id: str, secret: str) -> dict:
+    """Continue one saved step. The caller must authenticate the next role; resume does not assign one."""
 
     def change(store: dict) -> dict:
         finals = [item for item in store.get("results") or [] if item.get("task_id") == task_id and item.get("final")]
@@ -462,9 +462,9 @@ def resume(path: Path, task_id: str) -> dict:
             raise CollaborationError("task storage is ambiguous")
         current = dict(matches[0])
         state = _next_state(current["state"])
-        role = _actor_for(state)
-        identity_id = _identity_for_role(store, role)
-        advanced = transition(current, state, actor=role, identity_id=identity_id)
+        if authenticate(roster, identity_id, secret) != _actor_for(state):
+            raise CollaborationError("credentials do not match the next role")
+        advanced = transition(current, state, roster=roster, identity_id=identity_id, secret=secret)
         store["tasks"][_slot(advanced)] = advanced
         if advanced["state"] == "NEXT_TASK":
             result = {
