@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -310,14 +311,62 @@ class AllowedBranchContinueTests(unittest.TestCase):
         self.assertFalse(lock.exists())
 
 
-class ReadinessIsolationTests(unittest.TestCase):
+class SupervisorGuardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         src = str(Path(__file__).resolve().parents[1] / "src")
         with patch.object(sys, "path", [src, *sys.path]):
-            from apf import cli_readiness_probe
+            from apf import cli_readiness_probe, development_control, development_relay
 
         cls.probe = cli_readiness_probe
+        cls.control = development_control
+        cls.relay = development_relay
+
+    def test_unsettled_budget_remains_reserved_across_kst_day_and_month_rollover(self):
+        account = {
+            # Synthetic data for the local reservation check only: never a provider receipt.
+            "usage_confirmed": True, "hard_cap_guaranteed": True, "provider_remaining_krw": 5000,
+            "documented_period": "monthly", "plan_kind": "legacy", "on_demand_enabled": True,
+        }
+        for day in (29, 31):
+            with self.subTest(day=day), tempfile.TemporaryDirectory() as directory:
+                before = datetime(2026, 12, day, 14, 59, tzinfo=timezone.utc)
+                after = before + timedelta(minutes=2)
+                path = Path(directory) / "queue.json"
+
+                def reserve(task_id, amount, now):
+                    result = {}
+
+                    def update(queue):
+                        result.update(self.control.reserve_budget(
+                            queue, task_id=task_id, requested_krw=amount, now=now,
+                            account=account, receipt_authenticated=True,
+                        ))
+
+                    self.relay.locked_update(path, update)
+                    return result
+
+                self.assertTrue(reserve("pending", 800, before)["reservation_allowed"])
+                self.assertTrue(reserve("small", 100, after)["reservation_allowed"])
+                self.assertEqual(reserve("pending", 800, after)["reason"], "duplicate budget reservation")
+
+                def add_history(queue):
+                    current = self.control.kst_period_keys(after)
+                    queue["budget_ledger"]["spent"] = [
+                        {"task_id": "same-day", **current, "reserve_krw": 8200},
+                        {"task_id": "same-month", "month": current["month"],
+                         "day": current["month"] + "-01" if day == 29 else current["month"] + "-02",
+                         "reserve_krw": 20300},
+                    ]
+
+                self.relay.locked_update(path, add_history)
+                blocked = reserve("over-cap", 800, after)
+                self.assertFalse(blocked["reservation_allowed"])
+                self.assertFalse(blocked["execution_allowed"])
+                self.assertIn("daily operator budget", blocked["reason"])
+                self.assertIn("monthly operator budget", blocked["reason"])
+                saved = self.relay.load_queue(path)["budget_ledger"]
+                self.assertEqual([row["task_id"] for row in saved["reservations"]], ["pending", "small"])
 
     def test_isolated_readiness_never_passes_comment_content_or_secrets_to_cli(self):
         module = self.probe

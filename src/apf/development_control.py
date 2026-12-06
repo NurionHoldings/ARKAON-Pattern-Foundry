@@ -540,7 +540,7 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 def conservative_krw(amount: int) -> int:
-    """Raise a quote so tax, exchange, and fees cannot push it over the operator cap."""
+    """Add planning headroom for tax, exchange, and fees; this is not a provider cap."""
     if amount < 0:
         raise ValueError("amount cannot be negative")
     return (amount * (10000 + _BUDGET_BUFFER_BPS) + 9999) // 10000
@@ -621,11 +621,12 @@ def account_budget_observation() -> dict:
 
 def _budget_state(queue: dict, now: datetime) -> dict:
     keys = kst_period_keys(now)
-    ledger = dict(queue.get("budget_ledger") or {})
-    if ledger.get("month") != keys["month"] or ledger.get("day") != keys["day"]:
-        spent = [item for item in ledger.get("spent") or [] if item.get("month") == keys["month"]]
-        return {"month": keys["month"], "day": keys["day"], "spent": spent, "reservations": []}
-    return {"month": keys["month"], "day": keys["day"], "spent": list(ledger.get("spent") or []), "reservations": list(ledger.get("reservations") or [])}
+    ledger = queue.get("budget_ledger") or {}
+    return {
+        "month": keys["month"], "day": keys["day"],
+        "spent": list(ledger.get("spent") or []),
+        "reservations": list(ledger.get("reservations") or []),
+    }
 
 
 def _budget_totals(state: dict) -> dict:
@@ -633,11 +634,14 @@ def _budget_totals(state: dict) -> dict:
     month = state["month"]
     def total(rows, key, value):
         return sum(int(item.get("reserve_krw") or 0) for item in rows if item.get(key) == value)
+    # Unsettled liabilities may still land in the current window. Count them
+    # against both caps until explicitly reconciled, even across a KST rollover.
+    pending = sum(int(item.get("reserve_krw") or 0) for item in state["reservations"])
     return {
         "spent_day_krw": total(state["spent"], "day", day),
         "spent_month_krw": total(state["spent"], "month", month),
-        "reserved_day_krw": total(state["reservations"], "day", day),
-        "reserved_month_krw": total(state["reservations"], "month", month),
+        "reserved_day_krw": pending,
+        "reserved_month_krw": pending,
     }
 
 
