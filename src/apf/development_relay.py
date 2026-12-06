@@ -50,6 +50,19 @@ def empty_queue() -> dict:
         "bridge_pending": [],
         "posted_replies": [],
         "approval_bindings": [],
+        "retries": [],
+        "code_sha": "",
+        "open_work": [
+            "Decision V1",
+            "Experience DNA",
+            "Fundamental DNA",
+            "Chameleon",
+            "Document Studio",
+            "Promotion Engine",
+            "Media Vault",
+        ],
+        "preserved_fields": {},
+        "publish_suppressed": False,
     }
 
 
@@ -61,6 +74,11 @@ def load_queue(path: Path) -> dict:
         raise RelayError("relay queue schema is invalid")
     queue = empty_queue()
     queue.update({key: document[key] for key in queue if key in document})
+    extra = {key: value for key, value in document.items() if key not in queue and key != "schema_version"}
+    if extra:
+        preserved = dict(queue.get("preserved_fields") or {})
+        preserved.update(extra)
+        queue["preserved_fields"] = preserved
     return queue
 
 

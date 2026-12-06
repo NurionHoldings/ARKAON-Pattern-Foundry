@@ -77,6 +77,28 @@ def _text(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
+def redact_command(command: str) -> str:
+    """Drop a command that carries a credential. The control page and reports use this text."""
+    lowered = command.lower()
+    markers = ("token", "secret", "bearer", "password", "authorization", "api_key", "ghp_", "github_pat_")
+    if any(marker in lowered for marker in markers):
+        return "[redacted]"
+    return command
+
+
+def _activity_value(host: dict, key: str, default: object) -> object:
+    activity = host.get("activity")
+    if isinstance(activity, dict) and key in activity:
+        return activity[key]
+    return default
+
+
+def _flag(value: object) -> str:
+    if value is None:
+        return "query-failed"
+    return str(bool(value)).lower()
+
+
 def status_document(report: dict) -> str:
     """A read-only status page. It has no control that starts Cursor or the watcher."""
     stall = report["stall"]
@@ -88,10 +110,15 @@ def status_document(report: dict) -> str:
     lines = [
         "<!DOCTYPE html>",
         "<html lang=\"ko\"><head><meta charset=\"utf-8\"><title>개발 관제</title></head>",
-        "<body>",
+        "<body style=\"background:#ffffff;color:#111111;font-family:sans-serif\">",
         "<h1>개발 관제</h1>",
         "<p>이 화면은 조회용이다. Cursor를 호출하지 않았고 감시기를 재시작하지 않았다.</p>",
-        f"<p>Cursor 프로세스: {str(process['cursor_process_running']).lower()}</p>",
+        f"<p>Cursor 프로세스: {_flag(process.get('cursor_process_running'))}</p>",
+        f"<p>Cursor IDE: {_flag(_activity_value(host, 'ide', process.get('cursor_process_running')))}</p>",
+        f"<p>Agent: {_flag(_activity_value(host, 'agent', False))}</p>",
+        f"<p>개발 증거: {_text(timeline.get('development') or 'no verified development evidence')}</p>",
+        f"<p>실패 횟수: {timeline.get('failure_count', stall['failures'])}</p>",
+        f"<p>재시도 횟수: {timeline.get('retry_count', 0)}</p>",
         f"<p>공식 전달 명령: {handoff['command']} {_text(handoff['version'])}</p>",
         f"<p>호출 허용: {str(handoff['call_allowed']).lower()}</p>",
         f"<p>미전달 응답: {stall['pending_replies']}</p>",
@@ -118,6 +145,8 @@ def status_document(report: dict) -> str:
         f"<p>{_text(timeline.get('review') or 'not-submitted-by-this-screen')}</p>",
         f"<p>조회 시각: {_text(host.get('observed_at') or timeline.get('observed_at') or '')}</p>",
         f"<p>관측 출처: {_text(host.get('source') or 'queue')}</p>",
+        "<h2>유지 공정</h2>",
+        f"<p>{_text(', '.join(report.get('open_work') or []))}</p>",
         "</body></html>",
     ]
     return "\n".join(lines)
@@ -172,6 +201,15 @@ def prepare_replacement(*, pid: int, script: Path, queue_path: Path, backup_path
     return plan
 
 
+def _age_seconds(now: datetime, stamp: str) -> int | None:
+    if not stamp:
+        return None
+    created = datetime.fromisoformat(str(stamp))
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return int((now - created).total_seconds())
+
+
 def _stamp(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
@@ -186,7 +224,6 @@ def observe_processes(records: list[dict], *, observed_at: str, source: str) -> 
     for record in records:
         name = str(record.get("name") or "").lower()
         command = str(record.get("command") or "")
-        redacted = "[redacted]" if any(token in command.lower() for token in ("token", "secret", "bearer", "password")) else command
         item = {
             "pid": int(record.get("pid") or 0),
             "path": str(record.get("path") or ""),
@@ -195,11 +232,11 @@ def observe_processes(records: list[dict], *, observed_at: str, source: str) -> 
         if name == "cursor.exe":
             cursors.append(item)
         if name == "agent.exe" or "agent -p" in command.lower():
-            agents.append({**item, "command": redacted})
+            agents.append({**item, "command": redact_command(command)})
         launched = "development-watch.py" in command and "--state" in command
         collector = any(marker in command for marker in ("Get-CimInstance", "ConvertTo-Json", " -c ", "-c @"))
         if launched and not collector:
-            watchers.append({**item, "command": redacted})
+            watchers.append({**item, "command": redact_command(command)})
     return {
         "observed_at": observed_at,
         "source": source,
@@ -227,7 +264,7 @@ def watcher_code_version(*, started_at: str, module_mtime: str, queue_keys: list
     }
 
 
-def watch_timeline(queue: dict, events: list[dict], *, now: datetime, watcher_alive: bool, queue_written_at: str = "") -> dict:
+def watch_timeline(queue: dict, events: list[dict], *, now: datetime, watcher_alive: bool | None, queue_written_at: str = "", poll_seconds: int = 300) -> dict:
     """Classify delay from comments and the queue. This does not post or retry."""
     waiting = {int(item) for item in queue.get("waiting_comments") or []}
     requests = [item for item in events if item.get("role") == "request"]
@@ -242,10 +279,14 @@ def watch_timeline(queue: dict, events: list[dict], *, now: datetime, watcher_al
         created = datetime.fromisoformat(str(item["created_at"]))
         waits.append({"comment_id": int(item["id"]), "wait_seconds": int((now - created).total_seconds())})
     failures = list(queue.get("failures") or [])
-    if not watcher_alive or queue.get("stopped"):
+    retries = list(queue.get("retries") or [])
+    age = _age_seconds(now, queue_written_at)
+    if watcher_alive is None:
+        cause = "process-query-failed"
+    elif not watcher_alive or queue.get("stopped"):
         cause = "system-fault"
-    elif failures:
-        cause = "test-failure" if any("test" in str(item.get("reason") or "") for item in failures) else "system-fault"
+    elif age is not None and age > poll_seconds * 2:
+        cause = "watcher-stall"
     elif not queue.get("tasks") and waiting:
         cause = "approval-wait"
     elif any(not row.get("verified_state") for row in queue.get("bridge_queue") or []):
@@ -267,7 +308,7 @@ def watch_timeline(queue: dict, events: list[dict], *, now: datetime, watcher_al
         "waits": waits,
         "cause": cause,
         "failure_count": len(failures),
-        "retry_count": len(failures),
+        "retry_count": len(retries),
         "unprocessed": len(queue.get("unprocessed") or []),
         "development": "verified" if evidence_at else "no verified development evidence",
         "review": "" if not reviews else str(max(reviews, key=lambda item: item["created_at"])["id"]),
@@ -316,23 +357,59 @@ def control_parties(host: dict, timeline: dict, readiness: dict) -> dict:
             "at": timeline.get("last_receive_at") or "",
         },
         "arkaon": {
-            "state": "receive-only" if watcher else "not-observed",
+            "state": "query-failed" if host.get("query") == "failed" else ("receive-only" if watcher else "not-observed"),
             "watcher_pid": watcher.get("pid"),
             "running_matches_disk": bool(code.get("running_matches_disk")),
             "last_response_id": timeline.get("last_response_id"),
         },
         "cursor": {
-            "state": "development" if host.get("development_process_observed") else ("ide" if host.get("ide_running") else "not-observed"),
+            "state": _cursor_state(host),
+            "ide": host.get("ide_running"),
+            "agent": host.get("development_process_observed"),
             "call_allowed": False,
             "version": readiness.get("version") or "",
         },
     }
 
 
-def assemble_control(*, queue: dict, records: list[dict], events: list[dict], now: datetime, readiness: dict, source: str, code: dict, queue_written_at: str = "") -> dict:
-    host = observe_processes(records, observed_at=_stamp(now), source=source)
+def _cursor_state(host: dict) -> str:
+    if host.get("query") == "failed" or host.get("ide_running") is None:
+        return "query-failed"
+    if host.get("development_process_observed"):
+        return "agent"
+    if host.get("ide_running"):
+        return "ide"
+    return "not-running"
+
+
+def assemble_control(*, queue: dict, records: list[dict], events: list[dict], now: datetime, readiness: dict, source: str, code: dict, queue_written_at: str = "", query_ok: bool = True, query_error: str = "") -> dict:
+    if not query_ok:
+        host = {
+            "observed_at": _stamp(now),
+            "source": source,
+            "query": "failed",
+            "error": query_error,
+            "cursor_processes": [],
+            "agent_processes": [],
+            "watchers": [],
+            "ide_running": None,
+            "development_process_observed": None,
+            "activity": {"ide": None, "agent": None, "evidence": False},
+            "cursor_called": False,
+            "execution_allowed": False,
+        }
+        watcher_alive = None
+    else:
+        host = observe_processes(records, observed_at=_stamp(now), source=source)
+        host["query"] = "ok"
+        host["activity"] = {
+            "ide": host["ide_running"],
+            "agent": host["development_process_observed"],
+            "evidence": any(row.get("verified") for row in queue.get("verified_results") or []),
+        }
+        watcher_alive = bool(host["watchers"])
     host["code"] = code
-    timeline = watch_timeline(queue, events, now=now, watcher_alive=bool(host["watchers"]), queue_written_at=queue_written_at)
+    timeline = watch_timeline(queue, events, now=now, watcher_alive=watcher_alive, queue_written_at=queue_written_at)
     report = control_status(queue, image_names=[str(record.get("name") or "") for record in records])
     report["host"] = host
     report["timeline"] = timeline
@@ -342,6 +419,9 @@ def assemble_control(*, queue: dict, records: list[dict], events: list[dict], no
     report["cursor_called"] = False
     report["restart_performed"] = False
     report["execution_allowed"] = False
+    report["open_work"] = list(queue.get("open_work") or [])
+    if not query_ok:
+        report["process"] = {**report["process"], "cursor_process_running": None, "agent_process_running": None}
     return report
 
 
@@ -356,7 +436,8 @@ def prepare_cutover(*, pid: int, script: Path, queue_path: Path, backup_dir: Pat
     if queue_hash != sha256(queue_path.read_bytes() if queue_path.is_file() else b"{}").hexdigest():
         raise RuntimeError("queue backup hash does not match")
     plan.update({
-        "command": command,
+        "command": redact_command(command),
+        "command_sha256": sha256(command.encode("utf-8")).hexdigest(),
         "head_sha": head_sha,
         "queue_sha256": queue_hash,
         "grants_sha256": grants_hash,
@@ -370,32 +451,107 @@ def prepare_cutover(*, pid: int, script: Path, queue_path: Path, backup_dir: Pat
     return plan
 
 
-def read_process_records() -> list[dict]:
-    """Read Cursor, Agent, and the development watcher. Other command lines are not collected."""
+def read_process_records() -> dict:
+    """Read Cursor, Agent, and the development watcher. A failed query is not an empty process list."""
     script = (
         "Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('Cursor.exe','agent.exe') -or ($_.CommandLine -like '*development-watch.py*') } "
         "| Select-Object ProcessId,Name,ExecutablePath,CommandLine,@{Name='Started';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}} "
         "| ConvertTo-Json -Compress"
     )
-    completed = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", script],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"ok": False, "error": type(error).__name__, "records": []}
     if completed.returncode != 0 or not completed.stdout.strip():
-        return []
-    document = json.loads(completed.stdout)
+        return {"ok": False, "error": "query-failed", "records": []}
+    try:
+        document = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return {"ok": False, "error": "query-failed", "records": []}
     rows = document if isinstance(document, list) else [document]
     records = []
     for row in rows:
-        started = row.get("Started") or ""
         records.append({
             "pid": int(row.get("ProcessId") or 0),
             "name": str(row.get("Name") or ""),
             "path": str(row.get("ExecutablePath") or ""),
-            "started_at": str(started),
-            "command": str(row.get("CommandLine") or ""),
+            "started_at": str(row.get("Started") or ""),
+            "command": redact_command(str(row.get("CommandLine") or "")),
         })
-    return records
+    return {"ok": True, "error": "", "records": records}
+
+
+def isolated_state(path: Path, live_path: Path) -> None:
+    """A trial watcher must not use the state directory of the running watcher."""
+    if path.resolve() == live_path.resolve():
+        raise RuntimeError("the live watcher state is reserved until cutover approval")
+
+
+def recover_queue(backup: dict, current: dict) -> dict:
+    """Keep records written after the backup. Recovery does not drop the newer queue."""
+    from apf.development_relay import empty_queue
+
+    merged = empty_queue()
+    merged.update(current or {})
+    for key in ("waiting_comments", "used_approvals", "seen_comments", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings"):
+        merged[key] = _union(backup.get(key), (current or {}).get(key))
+    preserved = dict(backup.get("preserved_fields") or {})
+    preserved.update((current or {}).get("preserved_fields") or {})
+    merged["preserved_fields"] = preserved
+    if not merged.get("open_work"):
+        merged["open_work"] = list(empty_queue()["open_work"])
+    return merged
+
+
+def _union(left: object, right: object) -> list:
+    result = []
+    seen = set()
+    for item in list(left or []) + list(right or []):
+        marker = json.dumps(item, sort_keys=True, ensure_ascii=False) if isinstance(item, (dict, list)) else str(item)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        result.append(item)
+    return result
+
+
+def first_poll_plan(queue: dict, source_comment_id: int, *, code_sha: str) -> dict:
+    """Describe the first isolated poll. This function does not publish to GitHub."""
+    guard = guard_repeat(queue, source_comment_id)
+    return {
+        "code_sha": code_sha,
+        "github_post": False,
+        "post_when_approved": guard["post"],
+        "reason": guard["reason"],
+        "steps": [
+            "run once with an isolated state directory and --no-publish",
+            "confirm the process wrote this code sha",
+            "confirm the live watcher pid is still the only publisher",
+            "publish only after cutover approval and only if this comment is not already answered",
+        ],
+        "cursor_called": False,
+        "restart_performed": False,
+        "execution_allowed": False,
+    }
+
+
+def single_task_handoff_plan(*, task_id: str, version: str) -> dict:
+    """Reserve one future Agent call. Nothing is launched here."""
+    return {
+        "task_id": task_id,
+        "version": version,
+        "official_usage": "agent --version is a query; a later approved call would be one agent -p task and would not change this code",
+        "approval_mode": "not-opened",
+        "billing_block_verified": False,
+        "additional_cost_usd": 0,
+        "ready": False,
+        "call_allowed": False,
+        "cursor_called": False,
+        "launch_performed": False,
+    }

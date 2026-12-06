@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -7,6 +8,8 @@ from apf.development_control import (
     agent_readiness,
     analyze_stall,
     assemble_control,
+    first_poll_plan,
+    isolated_state,
     classify_activity,
     control_status,
     cursor_running,
@@ -17,6 +20,8 @@ from apf.development_control import (
     observe_processes,
     prepare_cutover,
     prepare_replacement,
+    recover_queue,
+    single_task_handoff_plan,
     status_document,
     watcher_code_version,
     watch_timeline,
@@ -162,6 +167,100 @@ class DevelopmentControlTests(unittest.TestCase):
             self.assertEqual(queue_path.read_text(encoding="utf-8"), '{"kept": true}')
             self.assertEqual((root / "backup" / "queue.json").read_text(encoding="utf-8"), '{"kept": true}')
             self.assertEqual(len(cutover["queue_sha256"]), 64)
+
+    def test_query_failure_stall_retries_and_secrets_stay_separate(self):
+        now = datetime(2026, 12, 6, 3, 30, tzinfo=timezone.utc)
+        queue = empty_queue()
+        queue["waiting_comments"] = [7449939558]
+        queue["failures"] = [{"comment_id": 1, "reason": "source comment was not observed"}]
+        queue["retries"] = []
+        stale = watch_timeline(queue, [], now=now, watcher_alive=True, queue_written_at="2026-12-06T02:00:00+00:00")
+        self.assertEqual(stale["cause"], "watcher-stall")
+        self.assertEqual(stale["failure_count"], 1)
+        self.assertEqual(stale["retry_count"], 0)
+        failed = assemble_control(
+            queue=queue,
+            records=[],
+            events=[],
+            now=now,
+            readiness=agent_readiness(version="2026.12.02-8b70b6c", installed=True, approval_mode="not-opened", billing_block_verified=False, headless_permission_confirmed=False),
+            source="process-query",
+            code={"running_matches_disk": False},
+            query_ok=False,
+            query_error="query-failed",
+        )
+        self.assertEqual(failed["timeline"]["cause"], "process-query-failed")
+        self.assertIsNone(failed["host"]["ide_running"])
+        self.assertEqual(failed["parties"]["cursor"]["state"], "query-failed")
+        self.assertIn("Decision V1", failed["open_work"])
+        self.assertIn("Media Vault", failed["open_work"])
+        secret = "python development-watch.py --state C:\\private --poll 300 --token ghp_example"
+        host = observe_processes([
+            {"pid": 1, "name": "Cursor.exe", "path": "Cursor.exe", "started_at": "2026-12-04T00:00:00+00:00", "command": ""},
+            {"pid": 2, "name": "agent.exe", "path": "agent.exe", "started_at": "2026-12-06T00:00:00+00:00", "command": "agent -p"},
+            {"pid": 3, "name": "python.exe", "path": "python.exe", "started_at": "2026-12-05T00:00:00+00:00", "command": secret},
+        ], observed_at=now.isoformat(), source="test")
+        self.assertTrue(host["ide_running"])
+        self.assertTrue(host["development_process_observed"])
+        self.assertEqual(host["watchers"][0]["command"], "[redacted]")
+        self.assertNotIn("ghp_example", status_document({"stall": analyze_stall(queue), "process": cursor_running(["Cursor.exe"]), "handoff": handoff_interface(), "host": host, "timeline": stale, "parties": {}, "open_work": queue["open_work"]}))
+        plan = single_task_handoff_plan(task_id="ARKAON-CONTROLLER-CUTOVER-V1", version="2026.12.02-8b70b6c")
+        self.assertFalse(plan["ready"])
+        self.assertFalse(plan["launch_performed"])
+        first = first_poll_plan(queue, 7449939558, code_sha="7b2910fb5968c7f505bfc3617d5f698c2a6b0913")
+        self.assertFalse(first["github_post"])
+        self.assertFalse(first["post_when_approved"])
+
+    def test_old_queue_survives_cutover_failure_without_losing_new_records(self):
+        from apf.development_relay import load_queue, locked_update, save_queue
+        from apf.development_watch import claim_single_instance
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            live = root / "live"
+            trial = root / "trial"
+            live.mkdir()
+            original = {
+                "schema_version": "arkaon.development-relay/1",
+                "waiting_comments": [7449939558],
+                "used_approvals": ["grant-1"],
+                "tasks": {},
+                "failures": [],
+                "watcher_pid": 22348,
+            }
+            source = live / "queue.json"
+            source.write_text(json.dumps(original), encoding="utf-8")
+            loaded = load_queue(source)
+            self.assertEqual(loaded["waiting_comments"], [7449939558])
+            self.assertEqual(loaded["used_approvals"], ["grant-1"])
+            self.assertEqual(loaded["preserved_fields"]["watcher_pid"], 22348)
+            self.assertIn("Chameleon", loaded["open_work"])
+            with self.assertRaises(RuntimeError):
+                isolated_state(live, live)
+            isolated_state(trial, live)
+            pid_path = live / "watcher.pid"
+            self.assertTrue(claim_single_instance(pid_path, 22348, lambda pid: pid == 22348))
+            self.assertFalse(claim_single_instance(pid_path, 99999, lambda pid: pid == 22348))
+            backup = dict(loaded)
+            save_queue(trial / "queue.json", loaded)
+
+            def killed(queue):
+                queue["waiting_comments"].append(999)
+                raise RuntimeError("killed during cutover")
+
+            with self.assertRaises(RuntimeError):
+                locked_update(trial / "queue.json", killed)
+            self.assertNotIn(999, load_queue(trial / "queue.json")["waiting_comments"])
+            current = load_queue(trial / "queue.json")
+            current["waiting_comments"].append(7450000407)
+            current["retries"].append({"comment_id": 1, "attempt": 1})
+            save_queue(trial / "queue.json", current)
+            restored = recover_queue(backup, load_queue(trial / "queue.json"))
+            self.assertIn(7449939558, restored["waiting_comments"])
+            self.assertIn(7450000407, restored["waiting_comments"])
+            self.assertIn("grant-1", restored["used_approvals"])
+            self.assertEqual(restored["retries"][0]["attempt"], 1)
+            self.assertEqual((trial / "queue.json").read_text(encoding="utf-8").count("7450000407") > 0, True)
 
 
 if __name__ == "__main__":

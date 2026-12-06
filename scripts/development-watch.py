@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from apf.development_control import isolated_state  # noqa: E402
 from apf.development_relay import _process_alive, locked_update  # noqa: E402
 from apf.development_watch import claim_single_instance, plan_watch, release_single_instance  # noqa: E402
 
@@ -28,8 +29,19 @@ def state_dir(argv: list[str]) -> Path:
     resolved = Path(configured).resolve()
     if resolved.name == "state" and "ARKAON-Image-AI" in resolved.parts:
         raise RuntimeError("watcher cannot use the live image state")
+    if "--replace-live" not in argv:
+        isolated_state(resolved, _live_state())
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def _live_state() -> Path:
+    root = Path(os.environ.get("LOCALAPPDATA") or tempfile_root())
+    return (root / "ARKAON" / "development-watch-receive").resolve()
+
+
+def tempfile_root() -> str:
+    return str(Path.home())
 
 
 def poll_seconds(argv: list[str]) -> int:
@@ -70,16 +82,27 @@ def publish(comment: str) -> int:
     return int(json.loads(completed.stdout.decode("utf-8"))["id"])
 
 
-def poll(root: Path) -> list[str]:
+def poll(root: Path, *, comments: list[dict] | None = None, publish_enabled: bool = True, code_sha: str = "") -> list[str]:
     queue_path = root / "queue.json"
-    comments = fetch_comments()
+    if comments is None:
+        comments = fetch_comments()
     pending: list[dict] = []
 
     def receive(queue: dict) -> None:
         queue["watcher_pid"] = os.getpid()
+        if code_sha:
+            queue["code_sha"] = code_sha
         pending.extend(plan_watch(comments, queue, [], datetime.now(timezone.utc), receive_only=True))
 
     locked_update(queue_path, receive)
+    if code_sha:
+        (root / "code_sha.txt").write_text(code_sha + "\n", encoding="ascii")
+    if not publish_enabled:
+        def hold(queue: dict) -> None:
+            queue["outbox"] = list(pending)
+            queue["publish_suppressed"] = True
+        locked_update(queue_path, hold)
+        return []
     published: list[str] = []
     for action in pending:
         fresh = fetch_comments()
@@ -143,8 +166,17 @@ def main() -> None:
         return
     try:
         once = "--once" in sys.argv
+        publish_enabled = "--no-publish" not in sys.argv
+        code_sha = ""
+        if "--code-sha" in sys.argv:
+            code_sha = sys.argv[sys.argv.index("--code-sha") + 1]
+        fixture = None
+        if "--fixture" in sys.argv:
+            fixture = json.loads(Path(sys.argv[sys.argv.index("--fixture") + 1]).read_text(encoding="utf-8"))
+        if not publish_enabled and fixture is None:
+            raise RuntimeError("an isolated watcher requires a local fixture")
         while not (root / "stop").exists():
-            posted = poll(root)
+            posted = poll(root, comments=fixture, publish_enabled=publish_enabled, code_sha=code_sha)
             print("published " + ",".join(posted), flush=True)
             if once or wait_for_stop(root, poll_seconds(sys.argv)):
                 return
