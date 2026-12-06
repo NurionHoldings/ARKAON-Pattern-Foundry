@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import subprocess
@@ -7,7 +8,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.allowed_branch_continue import (
     PROFILES,
@@ -316,11 +317,134 @@ class SupervisorGuardTests(unittest.TestCase):
     def setUpClass(cls):
         src = str(Path(__file__).resolve().parents[1] / "src")
         with patch.object(sys, "path", [src, *sys.path]):
-            from apf import cli_readiness_probe, development_control, development_relay
+            from apf import cli_readiness_probe, development_control, development_relay, development_watch
 
         cls.probe = cli_readiness_probe
         cls.control = development_control
         cls.relay = development_relay
+        cls.watch = development_watch
+
+    def test_conditional_receive_keeps_a_full_cached_page_open_to_new_pages(self):
+        watch = self.watch
+        with patch.object(watch, "_COMMENTS_PER_PAGE", 2):
+            fetch = self._github_fixture([
+                (200, {"ETag": '"first"'}, [1, 2]),
+                (200, {"ETag": 'W/"empty"'}, []),
+                (304, {}, []),
+                (200, {"ETag": '"new"'}, [3]),
+                (304, {}, []),
+                (304, {}, []),
+            ])
+            reader = watch.ConditionalCommentReader(run=fetch)
+            rows, statuses = reader.read()
+            self.assertEqual(statuses, (200, 200))
+            self.assertEqual([row["id"] for row in rows], [1, 2])
+            rows[0]["id"] = 99
+            rows, statuses = reader.read()
+            self.assertEqual(statuses, (304, 200))
+            self.assertEqual([row["id"] for row in rows], [1, 2, 3])
+            self.assertEqual(reader.read()[1], (304, 304))
+        calls = [call.args[0] for call in fetch.call_args_list]
+        self.assertIn('If-None-Match: "first"', calls[2])
+        self.assertIn('If-None-Match: W/"empty"', calls[3])
+        self.assertIn('If-None-Match: "new"', calls[5])
+        self.assertTrue(all(call[call.index("--method") + 1] == "GET" for call in calls))
+
+    def test_rate_limit_and_offline_reads_leave_snapshot_and_intake_intact(self):
+        watch = self.watch
+        now = datetime(2026, 12, 6, 6, tzinfo=timezone.utc)
+        task = "\n".join((
+            "state: TASK_REQUEST", "task_id: fixture",
+            "repository: NurionHoldings/ARKAON-Pattern-Foundry",
+            "branch: feat/image-quality-guard", "cursor_auto_execute: false",
+        ))
+        with patch.object(watch, "_COMMENTS_PER_PAGE", 2), tempfile.TemporaryDirectory() as directory:
+            response = self._github_fixture([
+                (200, {"ETag": '"original"'}, [10, 11]),
+                (200, {"ETag": '"tail"'}, []),
+                (200, {"ETag": '"uncommitted"'}, [10, 11]),
+                (429, {"Retry-After": "45", "X-RateLimit-Remaining": "0",
+                       "X-RateLimit-Reset": "1110"}, []),
+                subprocess.TimeoutExpired(["gh"], 12),
+                (304, {}, []),
+                (200, {"ETag": '"changed"'}, [{"id": 12, "body": task}]),
+                (304, {}, []),
+                (304, {}, []),
+            ])
+            reader = watch.ConditionalCommentReader(run=response, clock=lambda: 1000)
+            path = Path(directory) / "queue.json"
+
+            def receive():
+                rows, _ = reader.read()
+                self.relay.locked_update(path, lambda queue: watch.plan_watch(
+                    rows, queue, [], now, receive_only=True,
+                ))
+
+            receive()
+            before = path.read_bytes()
+            with self.assertRaises(watch.ConditionalReadDeferred) as limited:
+                receive()
+            self.assertEqual(limited.exception.status, 429)
+            self.assertEqual(watch.conditional_receive_delay(1, retry_after=limited.exception.retry_after), 111)
+            with self.assertRaises(watch.ConditionalReadDeferred):
+                receive()
+            self.assertEqual(path.read_bytes(), before)
+            receive()
+            self.assertIn('If-None-Match: "original"', response.call_args_list[5].args[0])
+            self.relay.locked_update(path, lambda q: q["waiting_comments"].append(12))
+            receive()
+            queue = self.relay.load_queue(path)
+            self.assertEqual(queue["outbox"], [])
+            self.assertEqual(queue["waiting_comments"], [12])
+            self.assertEqual(queue["used_approvals"], [])
+            self.assertEqual(queue["tasks"], {})
+            self.assertEqual(watch.conditional_receive_delay(2, jitter_seconds=3), 63)
+            self.assertEqual(watch.conditional_receive_delay(0), 15)
+
+    def _github_fixture(self, pages):
+        def result(page):
+            if isinstance(page, Exception):
+                return page
+            status, headers, rows = page
+            fields = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
+            body = json.dumps([{"id": row, "body": ""} if isinstance(row, int) else row for row in rows])
+            payload = f"HTTP/2.0 {status}\r\n{fields}\r\n{body if status != 304 else ''}"
+            return subprocess.CompletedProcess([], int(status != 200), payload.encode())
+
+        return Mock(side_effect=[result(page) for page in pages])
+
+    def test_isolated_conditional_loop_honors_backoff_and_resets_after_recovery(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "development-watch.py"
+        spec = importlib.util.spec_from_file_location("watch_for_continue_test", path)
+        script = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", list(sys.path)):
+            spec.loader.exec_module(script)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reader = Mock()
+            reader.read.side_effect = [
+                self.watch.ConditionalReadDeferred(429, 111),
+                self.watch.ConditionalReadDeferred(),
+                ([], (200,)),
+                self.watch.ConditionalReadDeferred(),
+            ]
+            with (
+                patch.object(script, "wait_for_stop", side_effect=[False, False, False, True]) as wait,
+                patch.object(script, "_live_state", return_value=root / "reserved-live"),
+                patch.object(script, "randint", return_value=3),
+                patch.object(script.time, "monotonic", return_value=0),
+                patch.object(script, "publish") as publish,
+                patch("builtins.print"),
+            ):
+                script.run_receive_loop(root, interval=300, once=False, comments=None,
+                                        publish_enabled=False, code_sha="", conditional_reader=reader)
+            self.assertEqual([call.args[1] for call in wait.call_args_list], [111, 63, 15, 33])
+            publish.assert_not_called()
+            self.assertTrue(self.relay.load_queue(root / "queue.json")["publish_suppressed"])
+            with patch.object(script, "_live_state", return_value=root):
+                with self.assertRaisesRegex(RuntimeError, "live watcher state"):
+                    script.run_receive_loop(root, interval=300, once=True, comments=None,
+                                            publish_enabled=False, code_sha="", conditional_reader=reader)
 
     def test_unsettled_budget_remains_reserved_across_kst_day_and_month_rollover(self):
         account = {

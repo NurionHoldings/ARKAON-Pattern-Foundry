@@ -1,13 +1,147 @@
 """Receive granted GitHub tasks. A comment is never executed and Cursor is never started."""
 from __future__ import annotations
 
+import json
 import os
+import re
+import subprocess
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from time import monotonic, time
 
 from apf.collaboration_bridge import observe_bridge
 from apf.development_executor import CURSOR_PROBE
 from apf.development_relay import grant, ingest, parse_blocks
+
+COMMENT_ENDPOINT = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/191/comments"
+FAST_RECEIVE_TARGET_SECONDS = 15
+_COMMENTS_PER_PAGE = 100
+_MAX_COMMENT_PAGES = 100
+_SNAPSHOT_TIMEOUT_SECONDS = 12
+_ETAG = re.compile(r'(?:W/)?"[!#-\x7e]{1,128}"')
+
+
+class ConditionalReadDeferred(RuntimeError):
+    def __init__(self, status: int | None = None, retry_after: int = 0):
+        super().__init__("conditional GitHub read deferred")
+        self.status = status
+        self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class _CommentPage:
+    etag: str
+    comments: tuple[dict, ...]
+
+
+def _read_response(stdout: bytes) -> tuple[int, dict[str, str], bytes]:
+    envelope = re.split(rb"\r?\n\r?\n", stdout, maxsplit=1)
+    if len(envelope) != 2:
+        raise ValueError("missing HTTP envelope")
+    lines = envelope[0].decode("latin-1").splitlines()
+    match = re.fullmatch(r"HTTP/[\d.]+ (\d{3})(?: .*)?", lines[0])
+    if not match:
+        raise ValueError("expected HTTP status")
+    headers = {}
+    for line in lines[1:]:
+        name, sep, value = line.partition(":")
+        if not sep:
+            raise ValueError("invalid HTTP header")
+        headers[name.casefold()] = value.strip()
+    return int(match[1]), headers, envelope[1]
+
+
+def _rate_limit_delay(status: int, headers: dict[str, str], now: int) -> int:
+    if status not in {403, 429, 503}:
+        return 0
+    retry = headers.get("retry-after", "")
+    reset = headers.get("x-ratelimit-reset", "")
+    delays = [int(retry)] if re.fullmatch(r"\d{1,10}", retry, flags=re.ASCII) else []
+    if headers.get("x-ratelimit-remaining") == "0" and re.fullmatch(r"\d{1,12}", reset, flags=re.ASCII):
+        delays.append(int(reset) - now + 1)
+    return max(1, *delays) if delays else (60 if status in {403, 429} else 0)
+
+
+def conditional_receive_delay(failures: int, *, retry_after: int = 0, jitter_seconds: int = 0) -> int:
+    """Keep the 15-second target on success; defer transient/limited reads."""
+    if failures <= 0:
+        return FAST_RECEIVE_TARGET_SECONDS
+    backoff = min(300, FAST_RECEIVE_TARGET_SECONDS * (2 ** min(failures, 5)))
+    return max(retry_after, backoff + max(0, min(5, jitter_seconds)))
+
+
+def normalize_comment_rows(rows: list) -> list[dict]:
+    comments = []
+    for item in rows:
+        body = item.get("body")
+        if type(item["id"]) is not int or item["id"] <= 0 or (
+            body is not None and not isinstance(body, str)
+        ):
+            raise ValueError("unexpected GitHub comment shape")
+        comments.append({
+            "id": item["id"], "body": body or "", "author": (item.get("user") or {}).get("login", ""),
+        })
+    return comments
+
+
+class ConditionalCommentReader:
+    """Read-only transport for isolated validation; it cannot publish or grant execution."""
+
+    def __init__(self, *, run=subprocess.run, clock=time):
+        self._run = run
+        self._clock = clock
+        self._pages: dict[int, _CommentPage] = {}
+
+    def read(self) -> tuple[list[dict], tuple[int, ...]]:
+        """Return a complete snapshot or defer. Never commit partial page cache updates."""
+        deadline = monotonic() + _SNAPSHOT_TIMEOUT_SECONDS
+        pages = {}
+        statuses = []
+        seen = set()
+        comments = []
+        for number in range(1, _MAX_COMMENT_PAGES + 1):
+            timeout = deadline - monotonic()
+            if timeout <= 0:
+                raise ConditionalReadDeferred()
+            cached = self._pages.get(number)
+            page, status = self._read_page(number, cached, timeout)
+            pages[number] = page
+            statuses.append(status)
+            for item in page.comments:
+                if item["id"] in seen:
+                    raise ConditionalReadDeferred()
+                seen.add(item["id"])
+                comments.append(dict(item))
+            # A full cached page can become nonterminal without its ETag changing.
+            if len(page.comments) < _COMMENTS_PER_PAGE:
+                self._pages = pages
+                return comments, tuple(statuses)
+        raise ConditionalReadDeferred()
+
+    def _read_page(
+        self, number: int, cached: _CommentPage | None, timeout: float,
+    ) -> tuple[_CommentPage, int]:
+        argv = ["gh", "api", "--hostname", "github.com", "--method", "GET", "--include"]
+        if cached and cached.etag:
+            argv += ["-H", "If-None-Match: " + cached.etag]
+        argv.append(f"{COMMENT_ENDPOINT}?per_page={_COMMENTS_PER_PAGE}&page={number}")
+        try:
+            result = self._run(
+                argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False,
+            )
+            status, headers, body = _read_response(result.stdout)
+            if status == 304 and result.returncode in {0, 1} and cached and cached.etag:
+                return cached, status
+            if status != 200 or result.returncode != 0:
+                raise ConditionalReadDeferred(status, _rate_limit_delay(status, headers, int(self._clock())))
+            rows = json.loads(body)
+            if not isinstance(rows, list) or len(rows) > _COMMENTS_PER_PAGE:
+                raise ValueError("invalid GitHub page")
+            tag = headers.get("etag", "")
+            return _CommentPage(tag if _ETAG.fullmatch(tag) else "", tuple(normalize_comment_rows(rows))), status
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            raise ConditionalReadDeferred() from None
 
 
 def receive_granted(comments: list[dict], queue: dict, approvals: list[dict], now: datetime) -> list[dict]:

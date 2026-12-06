@@ -7,7 +7,9 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from math import ceil
 from pathlib import Path
+from random import randint
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -26,9 +28,17 @@ from apf.development_control import (  # noqa: E402
     execution_module_paths,
 )
 from apf.development_relay import _process_alive, locked_update  # noqa: E402
-from apf.development_watch import claim_single_instance, plan_watch, release_single_instance  # noqa: E402
+from apf.development_watch import (  # noqa: E402
+    COMMENT_ENDPOINT as ISSUE,
+    ConditionalCommentReader,
+    ConditionalReadDeferred,
+    claim_single_instance,
+    conditional_receive_delay,
+    normalize_comment_rows,
+    plan_watch,
+    release_single_instance,
+)
 
-ISSUE = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/191/comments"
 
 
 class GitHubReadError(RuntimeError):
@@ -87,19 +97,7 @@ def fetch_comments() -> list[dict]:
         pages = json.loads(completed.stdout.decode("utf-8"))
         if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
             raise ValueError("unexpected GitHub comment pagination response")
-        comments = []
-        for page in pages:
-            for item in page:
-                body = item.get("body")
-                if type(item["id"]) is not int or item["id"] <= 0 or (
-                    body is not None and not isinstance(body, str)
-                ):
-                    raise ValueError("unexpected GitHub comment shape")
-                comments.append(
-                    {"id": item["id"], "author": (item.get("user") or {}).get("login", ""),
-                     "body": body or ""}
-                )
-        return comments
+        return [comment for page in pages for comment in normalize_comment_rows(page)]
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         raise GitHubReadError("GitHub comment read failed") from None
 
@@ -205,19 +203,40 @@ def wait_for_stop(root: Path, seconds: int) -> bool:
 
 def run_receive_loop(
     root: Path, *, interval: int, once: bool, comments: list[dict] | None,
-    publish_enabled: bool, code_sha: str,
+    publish_enabled: bool, code_sha: str, conditional_reader: ConditionalCommentReader | None = None,
 ) -> None:
     """Receive the next request without waiting for any particular author."""
+    if conditional_reader is not None:
+        if publish_enabled or comments is not None:
+            raise RuntimeError("conditional reads are for isolated, no-publish trials")
+        isolated_state(root, _live_state())
+    failures = 0
     while not (root / "stop").exists():
+        delay = interval
+        started = time.monotonic()
         try:
-            posted = poll(root, comments=comments, publish_enabled=publish_enabled, code_sha=code_sha)
+            batch = conditional_reader.read()[0] if conditional_reader is not None else comments
+            posted = poll(root, comments=batch, publish_enabled=publish_enabled, code_sha=code_sha)
+        except ConditionalReadDeferred as error:
+            if once:
+                raise
+            failures += 1
+            delay = conditional_receive_delay(
+                failures, retry_after=error.retry_after, jitter_seconds=randint(0, 5),
+            )
+            print("receive-deferred: conditional GitHub read failed", flush=True)
         except GitHubReadError:
             if once:
                 raise
             print("receive-deferred: GitHub comment read failed", flush=True)
         else:
-            print("published " + ",".join(posted), flush=True)
-        if once or wait_for_stop(root, interval):
+            if conditional_reader is not None:
+                failures = 0
+                delay = max(0, ceil(conditional_receive_delay(0) - (time.monotonic() - started)))
+                print("received: conditional snapshot stored in isolated queue", flush=True)
+            else:
+                print("published " + ",".join(posted), flush=True)
+        if once or wait_for_stop(root, delay):
             return
 
 
