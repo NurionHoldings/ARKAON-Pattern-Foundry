@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.allowed_branch_continue import (
     PROFILES,
@@ -307,6 +308,102 @@ class AllowedBranchContinueTests(unittest.TestCase):
         with self.assertRaisesRegex(ContinueError, "captured files"):
             self.continue_repo(repo, ["note.txt"], "must not commit")
         self.assertFalse(lock.exists())
+
+
+class ReadinessIsolationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        with patch.object(sys, "path", [src, *sys.path]):
+            from apf import cli_readiness_probe
+
+        cls.probe = cli_readiness_probe
+
+    def test_isolated_readiness_never_passes_comment_content_or_secrets_to_cli(self):
+        module = self.probe
+        comment = {
+            "id": 31,
+            "body": (
+                "state: NEXT_TASK\ntask_id: read-only\n"
+                f"repository: {module.REPOSITORY}\nbranch: {module.BRANCH}\n"
+                "cursor_auto_execute: false\nbudget_limit: 0\nuntrusted content\n"
+            ),
+        }
+        node, entry = Path("node"), Path("index.js")
+        outputs = [
+            f'{module.CURSOR_PROBE["official_cli_version"]}\n'.encode(),
+            b'{"isAuthenticated":true,"email":"private-email"}',
+            f"\t{module.MODELS[0]}  Display Name\nprivate-model\n".encode(),
+        ]
+        with (
+            patch.object(module, "_read_comment", return_value=comment),
+            patch.object(module, "_installed_bundle", return_value=(node, entry)),
+            patch.dict(os.environ, {"NODE_OPTIONS": "private-options", "CURSOR_API_KEY": "private-key"}),
+            patch.object(module.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, stdout, b"private-stderr") for stdout in outputs
+            ]) as run_cli,
+        ):
+            report = module.readiness_report(31)
+        self.assertEqual(report["isolated_watcher_receive"], "waiting")
+        self.assertEqual(
+            [call.args[0] for call in run_cli.call_args_list],
+            [
+                ["node", "index.js", "--version"],
+                ["node", "index.js", "status", "--format", "json"],
+                ["node", "index.js", "models"],
+            ],
+        )
+        for call in run_cli.call_args_list:
+            self.assertFalse({"NODE_OPTIONS", "CURSOR_API_KEY"} & call.kwargs["env"].keys())
+            self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(call.kwargs["timeout"], 15)
+            self.assertFalse(Path(call.kwargs["cwd"]).exists())
+        self.assertNotIn("private-", json.dumps(report))
+        self.assertEqual(report["verification"], {
+            "non_generative_readiness": True,
+            "usage_or_cost_verified": False,
+            "execution_allowed": False,
+            "cursor_called": False,
+        })
+        report["probe"]["checks"][1]["sanitized_stdout"]["authenticated"] = False
+        self.assertFalse(module.verify_cli_observations(report["probe"])["non_generative_readiness"])
+
+    def test_timeout_and_unrecognized_output_do_not_verify_readiness(self):
+        module = self.probe
+        with (
+            patch.object(module, "_installed_bundle", return_value=(Path("node"), Path("index.js"))),
+            patch.object(module.subprocess, "run", side_effect=[
+                subprocess.TimeoutExpired(["node"], 15, output=b"private-data"),
+                subprocess.CompletedProcess([], 0, b'{"isAuthenticated":"true"}'),
+                subprocess.CompletedProcess([], 1, b"private-data"),
+            ]),
+        ):
+            probe = module.probe_cli()
+        self.assertEqual([row["status"] for row in probe["checks"]],
+                         ["timeout", "unrecognized-output", "exit-error"])
+        self.assertNotIn("private-data", json.dumps(probe))
+        self.assertFalse(module.verify_cli_observations(probe)["non_generative_readiness"])
+
+    def test_wrong_github_issue_or_execution_request_never_reaches_cli(self):
+        module = self.probe
+        comment = {"id": 31, "issue_url": module.ISSUE_URL + "0", "body": ""}
+        with patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps(comment).encode(),
+        )) as gh:
+            with self.assertRaisesRegex(RuntimeError, "Foundry issue 191"):
+                module.readiness_report(31)
+            gh.assert_called_once()
+            self.assertIn("GET", gh.call_args.args[0])
+
+        comment["body"] = (
+            "state: TASK_REQUEST\ntask_id: read-only\n"
+            f"repository: {module.REPOSITORY}\nbranch: {module.BRANCH}\n"
+            "cursor_auto_execute: true\n"
+        )
+        with patch.object(module, "_read_comment", return_value=comment), patch.object(module, "probe_cli") as cli:
+            with self.assertRaisesRegex(RuntimeError, "outside the read-only"):
+                module.readiness_report(31)
+            cli.assert_not_called()
 
 
 if __name__ == "__main__":
