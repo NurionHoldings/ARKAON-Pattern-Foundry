@@ -1,0 +1,369 @@
+"""Local owner consent and attempt journal; no process-launch or billing authority."""
+from __future__ import annotations
+
+import argparse
+import base64
+import html
+import json
+import re
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path, PurePosixPath
+from secrets import token_hex
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+REQUEST_ID = "ASV-GPT62-OWNER-ACTIVATION-V1"
+MODELS = ("gpt-6.2-sol-medium", "gpt-6.2-astra-medium")
+POOL = "other-models"
+REPOSITORY = "NurionHoldings/ARKAON-Pattern-Foundry"
+BRANCH = "feat/image-quality-guard"
+MAX_ATTEMPTS = 2
+RP_ID = "localhost"
+PORT = 4196
+ORIGIN = f"http://{RP_ID}:{PORT}"
+OPERATIONS = ("RUN_INCLUDED_CYCLE", "WATCHER_REPLACE", "WATCHER_RECOVER")
+NO_LIVE_PROVIDER = (
+    "미확인: GPT-6.2 Other Models 실시간 잔여량과 0원 실행 보증, "
+    "격리된 CLI 실행기 및 운영자 신뢰 키의 설치가 확인되지 않았습니다."
+)
+
+
+class ActivationDenied(ValueError):
+    pass
+
+
+def _utc(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    if value.utcoffset() is None:
+        raise ActivationDenied("timezone required")
+    return value.astimezone(timezone.utc)
+
+
+def _json(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def _b64(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _decode(value: str) -> bytes:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ActivationDenied("invalid WebAuthn encoding")
+    return base64.b64decode(value + "=" * (-len(value) % 4), b"-_", validate=True)
+
+
+def build_scope(*, model: str, head: str, pid: int, started_at: str, expires_at: str,
+                paths: tuple[str, ...], task_digests: tuple[str, ...], nonce: str | None = None) -> dict:
+    if nonce is None:
+        nonce = token_hex(32)
+    safe_paths = (
+        paths and len(set(paths)) == len(paths)
+        and all(re.fullmatch(r"(?:src/apf|tests)/[a-zA-Z0-9_./-]+\.py", path)
+                and all(part not in {".", "..", ""} for part in path.split("/"))
+                and PurePosixPath(path).as_posix() == path for path in paths)
+    )
+    if not (
+        model in MODELS and re.fullmatch(r"[0-9a-f]{40}", head)
+        and type(pid) is int and pid > 0 and safe_paths
+        and len(task_digests) == len(set(task_digests)) == MAX_ATTEMPTS
+        and all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in task_digests)
+        and re.fullmatch(r"[0-9a-f]{64}", nonce)
+    ):
+        raise ActivationDenied("invalid pilot scope")
+    return {
+        "version": 1, "request_id": REQUEST_ID, "source_comment": 7452033575,
+        "repository": REPOSITORY, "branch": BRANCH, "model": model, "fast": False,
+        "pool": POOL, "additional_cost_krw": 0, "max_attempts": MAX_ATTEMPTS,
+        "head": head, "pid": pid, "started_at": _utc(started_at).isoformat(),
+        "expires_at": _utc(expires_at).isoformat(), "paths": sorted(paths),
+        "operations": list(OPERATIONS), "task_digests": list(task_digests), "nonce": nonce,
+    }
+
+
+def challenge(scope: dict) -> bytes:
+    return sha256(b"ARKAON-SUPERVISOR-OWNER/v1\0" + _json(scope)).digest()
+
+
+def result_payload(evidence: dict) -> bytes:
+    return b"ARKAON-SUPERVISOR-VERIFIED-RESULT/v1\0" + _json(evidence)
+
+
+def verify_owner(scope: dict, assertion: dict, *, credential_id: bytes, public_key_der: bytes,
+                 now: datetime) -> None:
+    """Verify user presence and verification against a pre-enrolled ES256 credential."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    try:
+        canonical = build_scope(model=scope["model"], head=scope["head"], pid=scope["pid"],
+                                started_at=scope["started_at"], expires_at=scope["expires_at"],
+                                paths=tuple(scope["paths"]),
+                                task_digests=tuple(scope["task_digests"]), nonce=scope["nonce"])
+        if (_json(canonical) != _json(scope) or now.utcoffset() is None
+                or not _utc(scope["started_at"]) <= now < _utc(scope["expires_at"])):
+            raise ActivationDenied("invalid or expired owner scope")
+        raw_client = _decode(assertion["clientDataJSON"])
+        client = json.loads(raw_client)
+        auth = _decode(assertion["authenticatorData"])
+        if (
+            _decode(assertion["id"]) != credential_id
+            or client.get("type") != "webauthn.get" or client.get("origin") != ORIGIN
+            or client.get("crossOrigin", False) is not False
+            or client.get("challenge") != _b64(challenge(scope))
+            or len(auth) < 37 or auth[:32] != sha256(RP_ID.encode()).digest()
+            or auth[32] & 0x05 != 0x05
+        ):
+            raise ActivationDenied("Windows owner assertion did not match the approval")
+        key = serialization.load_der_public_key(public_key_der)
+        if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise ActivationDenied("invalid enrolled owner key")
+        key.verify(_decode(assertion["signature"]), auth + sha256(raw_client).digest(),
+                   ec.ECDSA(hashes.SHA256()))
+    except (AttributeError, InvalidSignature, KeyError, TypeError, ValueError) as error:
+        raise ActivationDenied("owner authentication rejected") from error
+
+
+class PilotJournal:
+    """Reserved to the trusted supervisor; its DB must not be writable by the worker."""
+
+    def __init__(self, path: Path, credential_id: bytes, public_key_der: bytes,
+                 verifier_key: Ed25519PublicKey):
+        self.path = path
+        self.credential_id = credential_id
+        self.public_key_der = public_key_der
+        self.verifier_key = verifier_key
+
+    def _open(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("PRAGMA synchronous = FULL")
+            db.execute("CREATE TABLE IF NOT EXISTS approval "
+                       "(request TEXT PRIMARY KEY, scope BLOB NOT NULL, assertion BLOB NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS attempt "
+                       "(request TEXT REFERENCES approval(request), ordinal INTEGER CHECK(ordinal IN (1,2)), "
+                       "task TEXT NOT NULL, evidence TEXT, PRIMARY KEY(request, ordinal), UNIQUE(request, task))")
+            return db
+        except Exception:
+            db.close()
+            raise
+
+    def approve(self, scope: dict, assertion: dict, *, now: datetime) -> None:
+        verify_owner(scope, assertion, credential_id=self.credential_id,
+                     public_key_der=self.public_key_der, now=now)
+        with closing(self._open()) as db:
+            try:
+                db.execute("INSERT INTO approval VALUES (?, ?, ?)",
+                           (REQUEST_ID, _json(scope), _json(assertion)))
+            except sqlite3.IntegrityError as error:
+                raise ActivationDenied("pilot approval already exists; attempts cannot be reset") from error
+
+    def consume_before_launch(self, task_digest: str, *, head: str, pid: int, started_at: str,
+                              now: datetime) -> int:
+        """Charge one attempt before dispatch. A crash or failure never refunds a slot."""
+        with closing(self._open()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT scope, assertion FROM approval WHERE request = ?",
+                             (REQUEST_ID,)).fetchone()
+            if row is None:
+                raise ActivationDenied("no signed owner approval")
+            scope, assertion = map(json.loads, row)
+            verify_owner(scope, assertion, credential_id=self.credential_id,
+                         public_key_der=self.public_key_der, now=now)
+            if (head, pid, _utc(started_at).isoformat()) != (
+                scope["head"], scope["pid"], scope["started_at"]
+            ):
+                raise ActivationDenied("live identity differs from signed scope")
+            rows = db.execute("SELECT evidence FROM attempt WHERE request = ? ORDER BY ordinal",
+                              (REQUEST_ID,)).fetchall()
+            if len(rows) >= MAX_ATTEMPTS:
+                raise ActivationDenied("two attempts already consumed")
+            if rows and rows[-1][0] is None:
+                raise ActivationDenied("prior attempt failed or is unverified; no automatic retry")
+            if task_digest != scope["task_digests"][len(rows)]:
+                raise ActivationDenied("task not next in signed scope")
+            ordinal = len(rows) + 1
+            db.execute("INSERT INTO attempt VALUES (?, ?, ?, NULL)", (REQUEST_ID, ordinal, task_digest))
+            db.commit()
+            return ordinal
+
+    def record_verified_result(self, ordinal: int, *, evidence: dict, signature: bytes) -> None:
+        """Only the independently configured verifier can record proof of tests and net cost."""
+        from cryptography.exceptions import InvalidSignature
+
+        try:
+            self.verifier_key.verify(signature, result_payload(evidence))
+        except (InvalidSignature, TypeError, ValueError) as error:
+            raise ActivationDenied("independent verifier signature required") from error
+        with closing(self._open()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT scope, assertion, task, evidence FROM approval JOIN attempt "
+                "USING(request) WHERE request = ? AND ordinal = ?", (REQUEST_ID, ordinal),
+            ).fetchone()
+            if row is None or row[3] is not None:
+                raise ActivationDenied("no unverified attempt")
+            scope, assertion = map(json.loads, row[:2])
+            # Validate the immutable approval even if result collection starts after expiry.
+            verify_owner(scope, assertion, credential_id=self.credential_id,
+                         public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
+            if not (
+                evidence.get("scope") == challenge(scope).hex() and evidence.get("ordinal") == ordinal
+                and evidence.get("task") == row[2]
+                and re.fullmatch(r"[0-9a-f]{40}", str(evidence.get("result_sha", "")))
+                and evidence["result_sha"] != scope["head"]
+                and re.fullmatch(r"[0-9a-f]{64}", str(evidence.get("test_log_sha256", "")))
+                and re.fullmatch(r"[0-9a-f]{64}", str(evidence.get("provider_event_sha256", "")))
+                and evidence.get("test_exit") == 0 and type(evidence.get("test_exit")) is int
+                and evidence.get("additional_cost_krw") == 0
+                and type(evidence.get("additional_cost_krw")) is int
+            ):
+                raise ActivationDenied("independent evidence is incomplete or does not match the attempt")
+            result = db.execute("UPDATE attempt SET evidence = ? WHERE request = ? "
+                                "AND ordinal = ? AND evidence IS NULL",
+                                (_json({"report": evidence, "signature": signature.hex()}).decode(),
+                                 REQUEST_ID, ordinal))
+            if result.rowcount != 1:
+                raise ActivationDenied("no unverified attempt")
+            db.commit()
+
+    def counts(self) -> tuple[int, int]:
+        with closing(self._open()) as db:
+            return db.execute("SELECT COUNT(*), COUNT(evidence) FROM attempt WHERE request = ?",
+                              (REQUEST_ID,)).fetchone()
+
+
+def console_page(scope: dict | None = None, credential_id: bytes = b"") -> str:
+    active = scope is not None and bool(credential_id)
+    if active:
+        fields = (
+            ("선택 모델", scope["model"]), ("유효기간 (UTC)", scope["expires_at"]),
+            ("대상", f"{scope['repository']} · {scope['branch']}"),
+            ("검증 대상 SHA", scope["head"]),
+            ("감시기", f"PID {scope['pid']} · {scope['started_at']}"),
+            ("허용 경로", "\n".join(scope["paths"])),
+            ("허용 동작", "\n".join(scope["operations"])),
+            ("순서가 지정된 두 작업의 해시", "\n".join(scope["task_digests"])),
+        )
+        details = "<dl>" + "".join(
+            f"<dt>{html.escape(label)}</dt><dd>{html.escape(value)}</dd>"
+            for label, value in fields
+        ) + "</dl>"
+    else:
+        details = (
+            "<p>공식 CLI 지원: GPT-6.2 Sol / Astra · 레거시 Pro+ 사용량 풀: Other Models</p>"
+            f"<p role=\"status\">{html.escape(NO_LIVE_PROVIDER)}</p>"
+        )
+    button = "" if active else " disabled"
+    script = ""
+    if active:
+        script = f"""<script>
+        const decode = s => Uint8Array.from(atob((s+'='.repeat((4-s.length%4)%4))
+          .replaceAll('-','+').replaceAll('_','/')), c => c.charCodeAt(0));
+        const encode = b => btoa(String.fromCharCode(...new Uint8Array(b)))
+          .replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+        const button = document.querySelector('button');
+        button.onclick = async () => {{
+          button.disabled = true;
+          const status = document.getElementById('status');
+          try {{
+            const credential = await navigator.credentials.get({{publicKey:{{
+              challenge:decode('{_b64(challenge(scope))}'), rpId:'{RP_ID}',
+              allowCredentials:[{{type:'public-key',id:decode('{_b64(credential_id)}')}}],
+              userVerification:'required', timeout:60000
+            }}}});
+            const a = credential.response;
+            const result = await fetch('/approve', {{method:'POST',
+              headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{
+                id:encode(credential.rawId),clientDataJSON:encode(a.clientDataJSON),
+                authenticatorData:encode(a.authenticatorData),signature:encode(a.signature)
+              }})}});
+            if (!result.ok) throw Error();
+            status.textContent = '운영자 승인 저장 완료. 이 화면은 실행을 시작하지 않습니다.';
+          }} catch {{
+            status.textContent = '승인 거부 또는 취소. 확인 후 화면을 다시 여십시오.';
+          }}
+        }};
+        </script>"""
+    return f"""<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARKAON SUPERVISOR</title>
+<style>body{{font:16px system-ui;color:#17233a;background:#edf2f7;margin:4vh auto;max-width:48rem;padding:1rem}}
+main{{background:white;padding:2rem;border-radius:1rem}}h1{{margin:.25rem 0}}button{{padding:.8rem 1rem}}
+dt{{font-weight:600}}dd{{margin:0 0 .8rem;white-space:pre-wrap;overflow-wrap:anywhere}}</style>
+<main><header>LOCAL EXECUTION CONTROL</header><h1>ARKAON SUPERVISOR</h1>
+<p>개발 모델: GPT-6.2 · Fast 끔 · 최대 시도 2회 · 추가 과금 0원</p>
+<p>운영 감시기: 교체 및 복구는 승인 범위와 사전 검증이 모두 일치할 때만 허용</p>
+{details}
+<button{button}>Windows 소유자 인증 및 승인 저장</button><p id="status" role="status"></p>
+</main>{script}</html>"""
+
+
+def serve_console(scope: dict | None = None, journal: PilotJournal | None = None) -> None:
+    """Bind only to loopback. A trusted controller supplies a prevalidated scope and enrolled key."""
+    if (scope is None) != (journal is None):
+        raise ActivationDenied("scope and trusted journal must be supplied together")
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def log_message(self, *_args):
+            pass
+
+        def respond(self, status: int, body: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                             "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.end_headers()
+            self.wfile.write(body.encode("utf-8"))
+
+        def do_GET(self):
+            if self.headers.get("Host") != f"{RP_ID}:{PORT}" or self.path != "/":
+                self.respond(404, "Not found")
+                return
+            self.respond(200, console_page(scope, journal.credential_id if journal else b""))
+
+        def do_POST(self):
+            if (self.path != "/approve" or self.headers.get("Host") != f"{RP_ID}:{PORT}"
+                    or self.headers.get("Origin") != ORIGIN or journal is None or scope is None
+                    or self.headers.get_content_type() != "application/json"):
+                self.respond(403, "Approval unavailable")
+                return
+            try:
+                length = int(self.headers["Content-Length"])
+                if not 0 < length <= 8192:
+                    raise ActivationDenied("invalid request size")
+                assertion = json.loads(self.rfile.read(length))
+                journal.approve(scope, assertion, now=datetime.now(timezone.utc))
+            except (KeyError, OSError, sqlite3.Error, TypeError, ValueError):
+                self.respond(403, "Approval denied")
+                return
+            self.respond(200, "Approved")
+
+    with HTTPServer(("127.0.0.1", PORT), Handler) as server:
+        print(f"ARKAON SUPERVISOR: {ORIGIN}/", flush=True)
+        server.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ARKAON SUPERVISOR local preview")
+    parser.add_argument("--preview", action="store_true", required=True)
+    parser.parse_args()
+    serve_console()
+
+
+if __name__ == "__main__":
+    main()

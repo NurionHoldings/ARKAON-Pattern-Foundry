@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from apf.collaboration_bridge import inspect_backlog, mock_cursor, prepare_restart, self_review
 from apf.development_executor import ACCOUNT_EVIDENCE, CURSOR_PROBE
+from apf.supervisor_activation import MODELS, NO_LIVE_PROVIDER, POOL, console_page
 
 
 def cursor_running(image_names: list[str]) -> dict:
@@ -1076,19 +1078,20 @@ PILOT_CYCLE_LIMIT = 2
 PILOT_FRESHNESS_SECONDS = 1200
 
 
-INCLUDED_MODEL = "composer-2.5"
-
-
-def included_usage_gate(*, approval_mode: str, on_demand_enabled: bool | None, usage_confirmed: bool, cursor_remaining_percent: int | None, other_remaining_percent: int | None, observed_at: str, now: datetime, files_match_head: bool, head_sha: str, expected_sha: str, selected_model: str = "", fast: bool = False) -> dict:
+def included_usage_gate(*, approval_mode: str, on_demand_enabled: bool | None, usage_confirmed: bool, cursor_remaining_percent: int | None, other_remaining_percent: int | None, observed_at: str, now: datetime, files_match_head: bool, head_sha: str, expected_sha: str, selected_model: str = "", fast: bool = False, plan_kind: str = "", observed_pool: str = "") -> dict:
     """Use the included subscription only. A paid reservation is not opened from this gate."""
     reasons = []
     if approval_mode != "allowlist":
         reasons.append("cli approval mode is not allowlist")
     if on_demand_enabled is not False:
         reasons.append("on-demand is not confirmed off")
-    if not usage_confirmed or not isinstance(cursor_remaining_percent, int) or not isinstance(other_remaining_percent, int):
+    if selected_model not in MODELS or fast is not False:
+        reasons.append("selected model is outside the approved GPT-6.2 pool")
+    if plan_kind != "legacy" or observed_pool != POOL:
+        reasons.append("legacy Other Models pool is not confirmed")
+    if usage_confirmed is not True or type(other_remaining_percent) is not int or not 0 <= other_remaining_percent <= 100:
         reasons.append("included usage is not confirmed")
-    elif cursor_remaining_percent <= 0:
+    elif other_remaining_percent == 0:
         reasons.append("included usage is exhausted")
     try:
         observed = datetime.fromisoformat(observed_at)
@@ -1097,14 +1100,14 @@ def included_usage_gate(*, approval_mode: str, on_demand_enabled: bool | None, u
         age = None
     if age is None or age < 0 or age > PILOT_FRESHNESS_SECONDS:
         reasons.append("included usage confirmation is stale")
-    if not files_match_head or head_sha != expected_sha or len(str(head_sha)) != 40:
+    if files_match_head is not True or head_sha != expected_sha or not re.fullmatch(r"[0-9a-f]{40}", str(head_sha)):
         reasons.append("code identity does not match")
     return {
         "included_path": not reasons,
         "paid_reservation": False,
         "additional_cost_krw": 0,
         "selected_model": selected_model,
-        "fast": bool(fast),
+        "fast": fast,
         "reasons": reasons,
     }
 
@@ -1127,97 +1130,29 @@ def pilot_ledger_path() -> Path:
     return Path(root) / "ARKAON" / "pilot-execution-ledger.json"
 
 
-def _pilot_entry(ledger: object, request_id: str) -> dict | None:
-    if not isinstance(ledger, dict):
-        return None
-    matches = [item for item in ledger.get("entries") or [] if isinstance(item, dict) and item.get("request_id") == request_id]
-    return matches[0] if len(matches) == 1 else None
-
-
 def pilot_preflight(*, usage: dict, ledger: object, receipt_document: dict | None, source_commit_sha: str, expected_request_id: str, expected_scope_digest: str, now: datetime, paths: list[str], operations: list[str]) -> dict:
-    """Read expiry, process identity, and the use count from the owner ledger. Caller arguments cannot supply them."""
+    """Keep the former JSON-only activation path closed, even with a matching hash."""
     reasons = list(usage.get("reasons") or [])
-    authenticated = False
-    entry = _pilot_entry(ledger, expected_request_id)
-    if receipt_document is None or entry is None:
-        reasons.append("approval is not in the owner ledger")
-    else:
-        decision = lookup_owner_approval(ledger, receipt_document, source_commit_sha=source_commit_sha, expected_request_id=expected_request_id, expected_scope_digest=str(entry.get("scope_digest") or ""))
-        authenticated = bool(decision.get("operator_authenticated"))
-        if not authenticated:
-            reasons.append(str(decision.get("reason") or "approval is not in the owner ledger"))
-        else:
-            for path in paths:
-                for operation in operations:
-                    scoped = owner_scope_allows(decision, receipt_document, path=path, operation=operation)
-                    if not scoped.get("scope_allowed"):
-                        reasons.append(str(scoped.get("reason") or "approval scope does not match"))
-        binding = ("expires_at", "expected_pid", "expected_started_at", "expected_sha", "max_uses")
-        if any(entry.get(key) in (None, "") for key in binding):
-            reasons.append("approval binding is incomplete")
-        else:
-            try:
-                digest = pilot_scope_digest(task_id=expected_request_id, expected_pid=int(entry["expected_pid"]), expected_started_at=str(entry["expected_started_at"]), expected_sha=str(entry["expected_sha"]), expires_at=str(entry["expires_at"]), max_uses=int(entry["max_uses"]))
-                expires = datetime.fromisoformat(str(entry["expires_at"]))
-                consumed = int(entry.get("consumed") or 0)
-                maximum = int(entry["max_uses"])
-            except (TypeError, ValueError):
-                digest = ""
-                expires = None
-                consumed = PILOT_CYCLE_LIMIT
-                maximum = 0
-            if digest != str(entry.get("scope_digest") or "") or digest != expected_scope_digest:
-                reasons.append("approval scope does not match")
-            if expires is None or expires.tzinfo is None or expires <= now:
-                reasons.append("approval expired")
-            if maximum != PILOT_CYCLE_LIMIT or consumed >= maximum or consumed < 0:
-                reasons.append("approval use count is exhausted")
-            if str(entry.get("model") or "") != INCLUDED_MODEL or bool(entry.get("fast")) or usage.get("selected_model") != INCLUDED_MODEL or bool(usage.get("fast")):
-                reasons.append("selected model is outside the included pool")
-    unique = list(dict.fromkeys(reasons))
-    allowed = not unique
+    reasons.append("legacy owner ledger is not an authenticated approval")
     return {
-        "operator_authenticated": authenticated,
-        "included_cycle_allowed": allowed and "RUN_INCLUDED_CYCLE" in operations,
-        "live_replacement_allowed": allowed and "WATCHER_REPLACE" in operations,
-        "live_call_allowed": allowed and "RUN_INCLUDED_CYCLE" in operations,
+        "operator_authenticated": False,
+        "included_cycle_allowed": False,
+        "live_replacement_allowed": False,
+        "live_call_allowed": False,
         "cursor_called": False,
         "additional_cost_krw": 0,
         "paid_reservation": False,
-        "reason": "pilot preflight passed" if allowed else "; ".join(unique),
+        "reason": "; ".join(reasons),
     }
 
 
 def operator_next_action(reason: str) -> str:
-    """One operator step. The execution entry reads the ledger and does not write it."""
-    text = str(reason or "")
-    if "approval is not in the owner ledger" in text or "approval binding is incomplete" in text or "approval scope does not match" in text:
-        return "승인 화면의 영수증을 로컬 승인 원장에 직접 저장하라"
-    if "included usage" in text or "on-demand" in text:
-        return "포함 사용량 재조회가 성공한 뒤 같은 실행 진입점을 다시 실행하라"
-    if "selected model" in text:
-        return "포함 풀의 Composer 2.5를 선택한 뒤 같은 실행 진입점을 다시 실행하라"
-    if "approval expired" in text or "approval use count" in text:
-        return "만료되지 않고 횟수가 남은 영수증을 로컬 승인 원장에 직접 저장하라"
-    return "실행 진입점 execute_included_cycles 가 승인 원장을 읽은 뒤에만 호출한다"
+    return NO_LIVE_PROVIDER
 
 
 def operator_approval_page(document: dict) -> str:
-    """Show the receipt the operator must save. This page does not write the ledger."""
-    body = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True)
-    path = str(pilot_ledger_path())
-    return "\n".join((
-        "<!DOCTYPE html>",
-        "<html lang=\"ko\"><head><meta charset=\"utf-8\"><title>로컬 승인</title></head>",
-        "<body style=\"background:#ffffff;color:#111111;font-family:sans-serif\">",
-        "<h1>로컬 승인</h1>",
-        "<p>이 화면은 승인 파일을 저장하지 않는다.</p>",
-        f"<p>저장 경로: {_text(path)}</p>",
-        "<p>실행 진입점: execute_included_cycles</p>",
-        "<p>운영자가 아래 영수증을 그 경로에 직접 저장한 뒤에만 호출이 가능하다.</p>",
-        f"<pre>{_text(body)}</pre>",
-        "</body></html>",
-    ))
+    """Legacy display callers get the blocked preview, never a self-issued receipt."""
+    return console_page()
 
 
 def run_pilot_cycles(queue: dict, tasks: list[dict], worker, *, backup: dict, armed: bool) -> dict:
@@ -1260,197 +1195,61 @@ def run_pilot_cycles(queue: dict, tasks: list[dict], worker, *, backup: dict, ar
 
 
 def exchange_watcher(*, preflight: dict, observed: dict, expected_pid: int, expected_started_at: str, backup_matches: bool, stop, start, health, terminate, queue: dict, backup: dict, restart=None) -> dict:
-    """Stop the observed watcher only after preflight allows that pid. Failure restarts the previous watcher and terminates only the new pid."""
+    """Isolated cutover exercise. The live watcher still requires a trusted process driver."""
     if not preflight.get("live_replacement_allowed"):
         return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "restarted_pid": None, "reason": str(preflight.get("reason") or "live replacement is not approved")}
+    if expected_pid == LIVE_WATCHER_PID:
+        return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "restarted_pid": None, "reason": "the live watcher is reserved"}
     identity = confirm_watcher_identity(observed, expected_pid=expected_pid)
     if not identity["same_process"] or str(observed.get("started_at") or "") != str(expected_started_at):
         return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "restarted_pid": None, "reason": "watcher identity changed"}
     if not backup_matches:
         return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "restarted_pid": None, "reason": "watcher backup does not match"}
-    stopped = []
     new_pid = None
     try:
         stop(int(expected_pid))
-        stopped.append(int(expected_pid))
+    except Exception:
+        return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "restarted_pid": None, "reason": "stop result is unknown; no new watcher started"}
+    try:
         new_pid = int(start())
-        if not health(new_pid):
-            if terminate is not None:
-                terminate(new_pid)
+        if new_pid <= 0 or new_pid == expected_pid or not health(new_pid):
             raise RuntimeError("new watcher failed")
         return {"stopped": True, "started": True, "new_pid": new_pid, "recovered": False, "cursor_called": False, "restarted_pid": None, "reason": "watcher exchange confirmed"}
     except Exception:
-        restarted = None
-        restart_healthy = False
-        if stopped:
-            if restart is None:
-                note = "previous watcher was not restarted"
-            else:
-                restarted = int(restart())
-                restart_healthy = bool(health(restarted))
-                note = "previous watcher restarted" if restart_healthy else "previous watcher restart failed"
-        else:
-            note = "previous watcher was not stopped"
         restored = recover_queue(backup, queue)
         queue.clear()
         queue.update(restored)
-        return {"stopped": bool(stopped), "started": False, "recovered": True, "cursor_called": False, "terminated_old": False, "restarted_pid": restarted, "restart_healthy": restart_healthy, "reason": "watcher exchange failed and the queue was restored; " + note}
-
-
-def official_included_command(prompt: str, *, model: str = INCLUDED_MODEL) -> list[str]:
-    """The official CLI shape for one included-pool call. This function does not launch it."""
-    if model != INCLUDED_MODEL:
-        raise RuntimeError("selected model is outside the included pool")
-    command = ["agent", "--print", "--model", model, "--output-format", "text", prompt]
-    if {"--force", "--yolo", "--trust", "--auto-review"} & set(command):
-        raise RuntimeError("security bypass is not allowed")
-    return command
-
-
-def verify_cycle_evidence(result: dict, *, expected_sha: str) -> bool:
-    """The adapter's own cursor_called flag is not evidence. Tests, SHA, and zero extra cost are."""
-    if result.get("adapter") != "official-cli":
-        return False
-    if str(result.get("head_sha") or "") != expected_sha or len(expected_sha) != 40:
-        return False
-    if result.get("tests_passed") is not True:
-        return False
-    if int(result.get("additional_cost_krw") or 0) != 0:
-        return False
-    return True
-
-
-def _mutate_pilot_ledger(path: Path, change) -> None:
-    from apf.self_improvement_execution import _atomic_json, _exclusive_lock
-
-    lock_path = path.with_suffix(path.suffix + ".lock")
-    descriptor = _exclusive_lock(lock_path, "PILOT_LEDGER_BUSY")
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-        change(document)
-        _atomic_json(path, document)
-    finally:
-        os.close(descriptor)
-        lock_path.unlink(missing_ok=True)
-
-
-def reserve_pilot_use(path: Path, request_id: str, task_id: str) -> dict:
-    """Reserve one of the two persisted attempts. A second reservation of the same task is refused."""
-    result = {"reserved": False, "reason": "approval is not in the owner ledger"}
-
-    def change(document: dict) -> None:
-        entry = _pilot_entry(document, request_id)
-        if entry is None:
-            return
-        consumed = int(entry.get("consumed") or 0)
-        reservations = [item for item in entry.get("reservations") or [] if isinstance(item, dict)]
-        if consumed + len(reservations) >= int(entry.get("max_uses") or 0):
-            result["reason"] = "approval use count is exhausted"
-            return
-        if any(item.get("task_id") == task_id for item in reservations):
-            result["reason"] = "duplicate pilot cycle"
-            return
-        reservations.append({"task_id": task_id, "state": "reserved"})
-        entry["reservations"] = reservations
-        result["reserved"] = True
-        result["reason"] = "pilot attempt reserved"
-
-    _mutate_pilot_ledger(path, change)
-    return result
-
-
-def confirm_pilot_use(path: Path, request_id: str, task_id: str) -> dict:
-    result = {"consumed": False}
-
-    def change(document: dict) -> None:
-        entry = _pilot_entry(document, request_id)
-        if entry is None:
-            return
-        reservations = [item for item in entry.get("reservations") or [] if isinstance(item, dict)]
-        if not any(item.get("task_id") == task_id for item in reservations):
-            return
-        entry["reservations"] = [item for item in reservations if item.get("task_id") != task_id]
-        entry["consumed"] = int(entry.get("consumed") or 0) + 1
-        result["consumed"] = True
-
-    _mutate_pilot_ledger(path, change)
-    return result
-
-
-def release_pilot_use(path: Path, request_id: str, task_id: str) -> dict:
-    """Drop a reservation after a crash or a failed result. The consumed count stays unchanged."""
-    result = {"released": False}
-
-    def change(document: dict) -> None:
-        entry = _pilot_entry(document, request_id)
-        if entry is None:
-            return
-        before = [item for item in entry.get("reservations") or [] if isinstance(item, dict)]
-        entry["reservations"] = [item for item in before if item.get("task_id") != task_id]
-        result["released"] = len(entry["reservations"]) != len(before)
-
-    _mutate_pilot_ledger(path, change)
-    return result
+        restarted = None
+        restart_healthy = False
+        if new_pid is None or new_pid <= 0 or new_pid == expected_pid:
+            note = "new watcher identity unknown; previous watcher not restarted"
+        else:
+            try:
+                if terminate is None:
+                    raise RuntimeError("no termination driver")
+                terminate(new_pid)
+            except Exception:
+                note = "new watcher termination unconfirmed; previous watcher not restarted"
+            else:
+                note = "previous watcher was not restarted"
+        if note == "previous watcher was not restarted" and restart is not None:
+            try:
+                restarted = int(restart())
+                restart_healthy = restarted > 0 and bool(health(restarted))
+            except Exception:
+                restart_healthy = False
+            finally:
+                note = "previous watcher restarted" if restart_healthy else "previous watcher restart failed"
+        return {"stopped": True, "started": False, "recovered": True, "cursor_called": False, "terminated_old": False, "restarted_pid": restarted, "restart_healthy": restart_healthy, "reason": "watcher exchange failed and the queue was restored; " + note}
 
 
 def execute_included_cycles(*, ledger_path: Path, tasks: list[dict], usage_reader, adapter, verifier, now: datetime, backup: dict) -> dict:
-    """Recheck included usage before every live call. The ledger is read and consumed, never created here."""
-    calls = []
-    if not ledger_path.is_file():
-        reason = "approval is not in the owner ledger"
-        return {"completed": 0, "cursor_called": False, "additional_cost_krw": 0, "calls": calls, "reason": reason, "operator_action": operator_next_action(reason), "entry": "execute_included_cycles"}
-    for task in list(tasks)[:PILOT_CYCLE_LIMIT]:
-        task_id = str(task.get("task_id") or "")
-        try:
-            reading = usage_reader()
-        except Exception:
-            reading = {}
-        usage = included_usage_gate(
-            approval_mode=str(reading.get("approval_mode") or ""),
-            on_demand_enabled=reading.get("on_demand_enabled"),
-            usage_confirmed=bool(reading.get("usage_confirmed")),
-            cursor_remaining_percent=reading.get("cursor_remaining_percent"),
-            other_remaining_percent=reading.get("other_remaining_percent"),
-            observed_at=str(reading.get("observed_at") or ""),
-            now=now,
-            files_match_head=bool(reading.get("files_match_head")),
-            head_sha=str(reading.get("head_sha") or ""),
-            expected_sha=str(reading.get("expected_sha") or ""),
-            selected_model=str(reading.get("selected_model") or ""),
-            fast=bool(reading.get("fast")),
-        )
-        try:
-            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            ledger = None
-        entry = _pilot_entry(ledger, str(reading.get("request_id") or task.get("request_id") or ""))
-        preflight = pilot_preflight(
-            usage=usage,
-            ledger=ledger,
-            receipt_document=reading.get("receipt"),
-            source_commit_sha=str(reading.get("source_commit_sha") or ""),
-            expected_request_id=str(reading.get("request_id") or ""),
-            expected_scope_digest=str(entry.get("scope_digest") or "") if entry else "",
-            now=now,
-            paths=list(reading.get("paths") or []),
-            operations=list(reading.get("operations") or []),
-        )
-        if not preflight["live_call_allowed"]:
-            return {"completed": len(calls), "cursor_called": False, "additional_cost_krw": 0, "calls": calls, "reason": preflight["reason"], "operator_action": operator_next_action(preflight["reason"]), "entry": "execute_included_cycles"}
-        reserved = reserve_pilot_use(ledger_path, str(reading.get("request_id") or ""), task_id)
-        if not reserved["reserved"]:
-            return {"completed": len(calls), "cursor_called": False, "additional_cost_krw": 0, "calls": calls, "reason": reserved["reason"], "operator_action": operator_next_action(reserved["reason"]), "entry": "execute_included_cycles"}
-        if task.get("crash_after_reserve"):
-            release_pilot_use(ledger_path, str(reading.get("request_id") or ""), task_id)
-            restored = recover_queue(backup, {"pilot_cycles": list(calls)})
-            return {"completed": len(calls), "cursor_called": bool(calls), "additional_cost_krw": 0, "calls": calls, "recovered": True, "restored_cycles": restored.get("pilot_cycles"), "reason": "pilot crashed and the reservation was released", "operator_action": "", "entry": "execute_included_cycles"}
-        outcome = adapter(task)
-        if not verifier(outcome):
-            release_pilot_use(ledger_path, str(reading.get("request_id") or ""), task_id)
-            return {"completed": len(calls), "cursor_called": bool(outcome.get("cursor_called")), "additional_cost_krw": 0, "calls": calls, "reason": "pilot result was not independently verified", "operator_action": "", "entry": "execute_included_cycles"}
-        confirm_pilot_use(ledger_path, str(reading.get("request_id") or ""), task_id)
-        calls.append({"task_id": task_id, "cursor_called": True, "verified": True, "head_sha": str(outcome.get("head_sha") or ""), "additional_cost_krw": 0})
-    return {"completed": len(calls), "cursor_called": bool(calls), "additional_cost_krw": 0, "auto_execute": False, "calls": calls, "reason": "pilot cycles finished and automatic execution stopped", "operator_action": "", "entry": "execute_included_cycles"}
+    """Disable the old entry point: injected callbacks and local JSON never authorize a real call."""
+    return {
+        "completed": 0, "attempted": 0, "cursor_called": False, "additional_cost_krw": 0,
+        "calls": [], "auto_execute": False, "reason": "legacy execution entry is disabled",
+        "operator_action": NO_LIVE_PROVIDER, "entry": "execute_included_cycles",
+    }
 
 
 def controller_capabilities(*, blocked: str = "") -> list[dict]:
