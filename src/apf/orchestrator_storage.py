@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -113,6 +115,63 @@ class SQLiteOrchestratorStorage:
 
     def _sign(self, payload: str) -> str:
         return hmac.new(self._integrity_key, payload.encode(), hashlib.sha256).hexdigest()
+
+    def mission_checkpoint(
+        self, mission_id: UUID, revision: int, *, source_comment_id: int, head: str,
+        scope_digest: str, plan: dict | None = None,
+    ) -> dict | None:
+        """Create or reload one immutable briefing; changed inputs never overwrite it.
+
+        This journal is planning evidence, not the Supervisor approval/attempt journal.
+        Callers must supply the independently observed revision context on restart.
+        """
+        if (
+            not isinstance(mission_id, UUID) or type(revision) is not int or revision < 1
+            or type(source_comment_id) is not int or source_comment_id < 1
+            or not re.fullmatch(r"[a-f0-9]{40}", head)
+            or not re.fullmatch(r"[a-f0-9]{64}", scope_digest)
+            or (plan is not None and (
+                plan.get("schema") != "arkaon.mission-brief/1"
+                or plan.get("execution_allowed") is not False
+            ))
+        ):
+            raise OrchestratorStorageError("INVALID_MISSION_CHECKPOINT_CONTEXT")
+        context = {
+            "mission_id": str(mission_id), "revision": revision, "source_comment_id": source_comment_id,
+            "head": head, "scope_digest": scope_digest,
+        }
+        payload = (
+            json.dumps({"context": context, "plan": plan}, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            if plan is not None else None
+        )
+        key = (str(mission_id), revision)
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS mission_checkpoints ("
+                "mission_id TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL, "
+                "integrity_hash TEXT NOT NULL, PRIMARY KEY (mission_id, revision))"
+            )
+            if payload is not None:
+                connection.execute(
+                    "INSERT INTO mission_checkpoints VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(mission_id, revision) DO NOTHING",
+                    (*key, payload, self._sign(payload)),
+                )
+            row = connection.execute(
+                "SELECT payload, integrity_hash FROM mission_checkpoints WHERE mission_id=? AND revision=?",
+                key,
+            ).fetchone()
+            if row is None:
+                return None
+            stored, signature = row
+            if not isinstance(stored, str) or not isinstance(signature, str) or not hmac.compare_digest(
+                self._sign(stored), signature
+            ):
+                raise OrchestratorStorageError("MISSION_CHECKPOINT_INTEGRITY_FAILED")
+            document = json.loads(stored)
+            if document["context"] != context or (payload is not None and payload != stored):
+                raise OrchestratorStorageError("MISSION_CHECKPOINT_CONTEXT_CHANGED")
+            return document["plan"]
 
     def _decode_row(self, task_id: str, payload: str, integrity_hash: str) -> TaskContract:
         if not hmac.compare_digest(self._sign(payload), integrity_hash):
