@@ -8,6 +8,7 @@ import sys
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from apf.collaboration_bridge import inspect_backlog, mock_cursor, prepare_restart, self_review
 from apf.development_executor import ACCOUNT_EVIDENCE, CURSOR_PROBE
@@ -526,6 +527,167 @@ def agent_readiness(*, version: str, installed: bool, approval_mode: str, billin
         "query_performed": True,
         "launch_performed": False,
     }
+
+
+OPERATOR_MONTHLY_LIMIT_KRW = 30000
+OPERATOR_DAILY_LIMIT_KRW = 10000
+PROPOSED_TASK_LIMIT_KRW = 1000
+_BUDGET_BUFFER_BPS = 2000
+KST = ZoneInfo("Asia/Seoul")
+
+
+def conservative_krw(amount: int) -> int:
+    """Raise a quote so tax, exchange, and fees cannot push it over the operator cap."""
+    if amount < 0:
+        raise ValueError("amount cannot be negative")
+    return (amount * (10000 + _BUDGET_BUFFER_BPS) + 9999) // 10000
+
+
+def kst_period_keys(now: datetime) -> dict:
+    if now.tzinfo is None:
+        raise ValueError("budget time requires a timezone")
+    local = now.astimezone(KST)
+    return {"month": local.strftime("%Y-%m"), "day": local.strftime("%Y-%m-%d"), "timezone": "Asia/Seoul"}
+
+
+def assess_budget(*, requested_krw: int, spent_day_krw: int = 0, spent_month_krw: int = 0, reserved_day_krw: int = 0, reserved_month_krw: int = 0, usage_confirmed: bool = False, usage_delayed: bool = False, provider_cap_guaranteed: bool = False, provider_remaining_krw: int | None = None, provider_period: str = "", plan_kind: str = "", on_demand_enabled: bool = False, receipt_authenticated: bool = False, task_limit_krw: int = PROPOSED_TASK_LIMIT_KRW) -> dict:
+    """Fail closed unless every cap is known. A passing assessment still does not call Agent."""
+    readiness = agent_readiness(version="", installed=True, approval_mode="not-opened", billing_block_verified=False, headless_permission_confirmed=False)
+    reserve = conservative_krw(requested_krw)
+    reasons = []
+    if usage_delayed or not usage_confirmed or provider_remaining_krw is None or not provider_cap_guaranteed:
+        reasons.append("usage or provider cap is not confirmed")
+    if plan_kind == "legacy" and provider_period not in {"", "monthly"}:
+        reasons.append("legacy plan period is monthly")
+    if plan_kind == "new" and provider_period not in {"", "weekly"}:
+        reasons.append("new plan period is weekly")
+    if plan_kind not in {"legacy", "new"}:
+        reasons.append("plan kind is unknown")
+    if not on_demand_enabled:
+        reasons.append("provider additional usage is disabled")
+    if requested_krw > task_limit_krw or reserve > task_limit_krw:
+        reasons.append("task exceeds the proposed single-task cap")
+    if spent_day_krw + reserved_day_krw + reserve > OPERATOR_DAILY_LIMIT_KRW:
+        reasons.append("daily operator budget would be exceeded")
+    if spent_month_krw + reserved_month_krw + reserve > OPERATOR_MONTHLY_LIMIT_KRW:
+        reasons.append("monthly operator budget would be exceeded")
+    if provider_remaining_krw is not None and reserve > provider_remaining_krw:
+        reasons.append("provider remaining budget would be exceeded")
+    if not receipt_authenticated:
+        reasons.append("github comment is not an execution receipt")
+    reservation_allowed = not reasons
+    return {
+        "requested_krw": requested_krw,
+        "reserve_krw": reserve,
+        "charged_krw": 0,
+        "reservation_allowed": reservation_allowed,
+        "execution_allowed": False,
+        "cursor_called": False,
+        "call_allowed": readiness["call_allowed"],
+        "billing_block_verified": False,
+        "prefer_included_subscription": True,
+        "reason": "budget accepted for reservation only" if reservation_allowed else "; ".join(reasons),
+        "daily_limit_krw": OPERATOR_DAILY_LIMIT_KRW,
+        "monthly_limit_krw": OPERATOR_MONTHLY_LIMIT_KRW,
+        "task_limit_krw": task_limit_krw,
+    }
+
+
+def account_budget_observation() -> dict:
+    """The earlier Pro+ note is not a fresh account read. Missing fields stay unconfirmed."""
+    return {
+        "plan": "Pro+",
+        "plan_kind": "legacy",
+        "documented_period": "monthly",
+        "new_plan_period": "weekly",
+        "source": "prior evidence plus official pricing document",
+        "usage_confirmed": False,
+        "usage_delayed": False,
+        "on_demand_enabled": False,
+        "hard_cap_guaranteed": False,
+        "auto_topup_enabled": False,
+        "provider_remaining_krw": None,
+        "cli_auth": "not-queried",
+        "cli_invoked": False,
+        "billing_block_verified": False,
+        "charged_krw": 0,
+        "cursor_called": False,
+        "execution_allowed": False,
+    }
+
+
+def _budget_state(queue: dict, now: datetime) -> dict:
+    keys = kst_period_keys(now)
+    ledger = dict(queue.get("budget_ledger") or {})
+    if ledger.get("month") != keys["month"] or ledger.get("day") != keys["day"]:
+        spent = [item for item in ledger.get("spent") or [] if item.get("month") == keys["month"]]
+        return {"month": keys["month"], "day": keys["day"], "spent": spent, "reservations": []}
+    return {"month": keys["month"], "day": keys["day"], "spent": list(ledger.get("spent") or []), "reservations": list(ledger.get("reservations") or [])}
+
+
+def _budget_totals(state: dict) -> dict:
+    day = state["day"]
+    month = state["month"]
+    def total(rows, key, value):
+        return sum(int(item.get("reserve_krw") or 0) for item in rows if item.get(key) == value)
+    return {
+        "spent_day_krw": total(state["spent"], "day", day),
+        "spent_month_krw": total(state["spent"], "month", month),
+        "reserved_day_krw": total(state["reservations"], "day", day),
+        "reserved_month_krw": total(state["reservations"], "month", month),
+    }
+
+
+def reserve_budget(queue: dict, *, task_id: str, requested_krw: int, now: datetime, account: dict, receipt_authenticated: bool = False) -> dict:
+    """Reserve inside the queue. The same task cannot reserve twice, and nothing is charged."""
+    state = _budget_state(queue, now)
+    if any(item.get("task_id") == task_id for item in state["reservations"]) or any(item.get("task_id") == task_id for item in state["spent"]):
+        decision = assess_budget(requested_krw=requested_krw, usage_confirmed=False)
+        decision["reservation_allowed"] = False
+        decision["reason"] = "duplicate budget reservation"
+        return decision
+    totals = _budget_totals(state)
+    decision = assess_budget(requested_krw=requested_krw, receipt_authenticated=receipt_authenticated, **totals, **{
+        "usage_confirmed": bool(account.get("usage_confirmed")),
+        "usage_delayed": bool(account.get("usage_delayed")),
+        "provider_cap_guaranteed": bool(account.get("hard_cap_guaranteed")),
+        "provider_remaining_krw": account.get("provider_remaining_krw"),
+        "provider_period": str(account.get("documented_period") or ""),
+        "plan_kind": str(account.get("plan_kind") or ""),
+        "on_demand_enabled": bool(account.get("on_demand_enabled")),
+    })
+    decision["execution_allowed"] = False
+    decision["cursor_called"] = False
+    decision["charged_krw"] = 0
+    if not decision["reservation_allowed"]:
+        return decision
+    state["reservations"].append({"task_id": task_id, "day": state["day"], "month": state["month"], "reserve_krw": decision["reserve_krw"], "state": "reserved"})
+    queue["budget_ledger"] = state
+    decision["reserved"] = True
+    return decision
+
+
+def release_budget(queue: dict, task_id: str) -> dict:
+    ledger = dict(queue.get("budget_ledger") or {})
+    before = list(ledger.get("reservations") or [])
+    ledger["reservations"] = [item for item in before if item.get("task_id") != task_id]
+    queue["budget_ledger"] = ledger
+    return {"released": len(ledger["reservations"]) != len(before), "charged_krw": 0, "cursor_called": False, "execution_allowed": False}
+
+
+def settle_budget(queue: dict, task_id: str) -> dict:
+    """Move a reservation to spent. Settlement here records the hold and does not pay the provider."""
+    ledger = dict(queue.get("budget_ledger") or {})
+    reservations = list(ledger.get("reservations") or [])
+    chosen = next((item for item in reservations if item.get("task_id") == task_id), None)
+    if chosen is None:
+        return {"settled": False, "charged_krw": 0, "cursor_called": False, "execution_allowed": False, "reason": "reservation is absent"}
+    ledger["reservations"] = [item for item in reservations if item.get("task_id") != task_id]
+    spent = list(ledger.get("spent") or [])
+    spent.append({**chosen, "state": "settled"})
+    ledger["spent"] = spent
+    queue["budget_ledger"] = ledger
+    return {"settled": True, "charged_krw": 0, "recorded_krw": int(chosen.get("reserve_krw") or 0), "cursor_called": False, "execution_allowed": False}
 
 
 def control_parties(host: dict, timeline: dict, readiness: dict) -> dict:

@@ -8,16 +8,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from apf.development_control import (
+    account_budget_observation,
     agent_readiness,
     analyze_stall,
     assemble_control,
     first_poll_plan,
     isolated_state,
     classify_activity,
+    conservative_krw,
     control_status,
     cursor_running,
     guard_repeat,
     handoff_interface,
+    kst_period_keys,
     linux_trial_plan,
     mock_handoff,
     observe_processes,
@@ -46,10 +49,13 @@ from apf.development_control import (
     prepare_replacement,
     publish_allowed,
     recover_queue,
+    release_budget,
     replacement_authorization,
+    reserve_budget,
     require_live_entry,
     run_cutover,
     screen_activation_grant,
+    settle_budget,
     single_task_handoff_plan,
     status_document,
     watcher_code_version,
@@ -662,6 +668,86 @@ class DevelopmentControlTests(unittest.TestCase):
             self.assertTrue(owner_scope_allows(authenticated, receipt, path="scripts/development-watch.py", operation="RUN_TESTS")["scope_allowed"])
             self.assertEqual(owner_scope_allows(authenticated, receipt, path="scripts/evil.py", operation="RUN_TESTS")["reason"], "approval path is outside the ledger")
         self.assertEqual(live.read_bytes(), before)
+
+    def test_budget_gate_fails_closed_and_does_not_charge(self):
+        self.assertEqual(conservative_krw(1000), 1200)
+        self.assertEqual(kst_period_keys(datetime(2026, 12, 6, 15, 30, tzinfo=timezone.utc))["day"], "2026-12-07")
+        observed = account_budget_observation()
+        self.assertFalse(observed["usage_confirmed"])
+        self.assertFalse(observed["cli_invoked"])
+        self.assertIsNone(observed["provider_remaining_krw"])
+        queue = empty_queue()
+        now = datetime(2026, 12, 6, 4, 0, tzinfo=timezone.utc)
+        blocked = reserve_budget(queue, task_id="ASV-BUDGET-GATE-V1", requested_krw=1000, now=now, account=observed)
+        self.assertFalse(blocked["reservation_allowed"])
+        self.assertFalse(blocked["execution_allowed"])
+        self.assertEqual(blocked["charged_krw"], 0)
+        self.assertFalse(blocked["cursor_called"])
+        self.assertIn("not confirmed", blocked["reason"])
+        self.assertEqual(queue["budget_ledger"], {})
+        confirmed = {
+            "usage_confirmed": True,
+            "usage_delayed": False,
+            "hard_cap_guaranteed": True,
+            "provider_remaining_krw": 5000,
+            "documented_period": "monthly",
+            "plan_kind": "legacy",
+            "on_demand_enabled": True,
+        }
+        over_task = reserve_budget(queue, task_id="task-cap", requested_krw=1000, now=now, account=confirmed, receipt_authenticated=True)
+        self.assertFalse(over_task["reservation_allowed"])
+        self.assertIn("single-task cap", over_task["reason"])
+        self.assertEqual(over_task["charged_krw"], 0)
+        held = reserve_budget(queue, task_id="fit", requested_krw=800, now=now, account=confirmed, receipt_authenticated=True)
+        self.assertTrue(held["reservation_allowed"])
+        self.assertEqual(held["reserve_krw"], 960)
+        self.assertFalse(held["execution_allowed"])
+        self.assertFalse(held["cursor_called"])
+        duplicate = reserve_budget(queue, task_id="fit", requested_krw=800, now=now, account=confirmed, receipt_authenticated=True)
+        self.assertEqual(duplicate["reason"], "duplicate budget reservation")
+        delayed = dict(confirmed, usage_delayed=True, usage_confirmed=False)
+        self.assertFalse(reserve_budget(queue, task_id="late", requested_krw=800, now=now, account=delayed, receipt_authenticated=True)["reservation_allowed"])
+        unknown_plan = dict(confirmed, plan_kind="")
+        self.assertIn("plan kind is unknown", reserve_budget(queue, task_id="plan", requested_krw=800, now=now, account=unknown_plan, receipt_authenticated=True)["reason"])
+        weekly_on_legacy = dict(confirmed, documented_period="weekly")
+        self.assertIn("legacy plan period is monthly", reserve_budget(queue, task_id="period", requested_krw=800, now=now, account=weekly_on_legacy, receipt_authenticated=True)["reason"])
+        small_provider = dict(confirmed, provider_remaining_krw=100)
+        self.assertIn("provider remaining budget", reserve_budget(queue, task_id="provider", requested_krw=800, now=now, account=small_provider, receipt_authenticated=True)["reason"])
+        no_receipt = reserve_budget(queue, task_id="comment", requested_krw=800, now=now, account=confirmed)
+        self.assertIn("not an execution receipt", no_receipt["reason"])
+        self.assertFalse(no_receipt["execution_allowed"])
+        day = dict(queue)
+        day["budget_ledger"] = {"month": "2026-12", "day": "2026-12-06", "spent": [{"task_id": "old", "day": "2026-12-06", "month": "2026-12", "reserve_krw": 9500}], "reservations": []}
+        self.assertIn("daily operator budget", reserve_budget(day, task_id="day", requested_krw=800, now=now, account=confirmed, receipt_authenticated=True)["reason"])
+        released = release_budget(queue, "fit")
+        self.assertTrue(released["released"])
+        self.assertEqual(released["charged_krw"], 0)
+        self.assertEqual(queue["budget_ledger"]["reservations"], [])
+        again = reserve_budget(queue, task_id="fit", requested_krw=800, now=now, account=confirmed, receipt_authenticated=True)
+        self.assertTrue(again["reservation_allowed"])
+        settled = settle_budget(queue, "fit")
+        self.assertTrue(settled["settled"])
+        self.assertEqual(settled["charged_krw"], 0)
+        self.assertEqual(settled["recorded_krw"], 960)
+        self.assertFalse(settled["cursor_called"])
+        self.assertEqual(settle_budget(queue, "fit")["reason"], "reservation is absent")
+        from apf.development_relay import load_queue, locked_update, save_queue
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.json"
+            save_queue(path, empty_queue())
+            first = {}
+            def reserve_first(current):
+                first.update(reserve_budget(current, task_id="one", requested_krw=800, now=now, account=confirmed, receipt_authenticated=True))
+            locked_update(path, reserve_first)
+            second = {}
+            def reserve_second(current):
+                current["budget_ledger"]["spent"].append({"task_id": "prior", "day": "2026-12-06", "month": "2026-12", "reserve_krw": 9100})
+                second.update(reserve_budget(current, task_id="two", requested_krw=800, now=now, account=confirmed, receipt_authenticated=True))
+            locked_update(path, reserve_second)
+            self.assertTrue(first["reservation_allowed"])
+            self.assertFalse(second["reservation_allowed"])
+            self.assertEqual(load_queue(path)["budget_ledger"]["reservations"][0]["task_id"], "one")
+            self.assertEqual(sum(item["reserve_krw"] for item in load_queue(path)["budget_ledger"]["spent"]), 9100)
 
 
 if __name__ == "__main__":
