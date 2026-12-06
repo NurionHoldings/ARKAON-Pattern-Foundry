@@ -29,7 +29,7 @@ def receive_granted(comments: list[dict], queue: dict, approvals: list[dict], no
 def blocked_comment(task: dict) -> str:
     """Tell a phone the task was received and why execution did not start."""
     lines = [
-        "state: REVIEW_REQUEST",
+        "state: BLOCKED",
         f"task_id: {task['task_id']}",
         f"repository: {task['repository']}",
         f"branch: {task['branch']}",
@@ -48,7 +48,7 @@ def blocked_comment(task: dict) -> str:
 def waiting_comment(block: dict, comment_id: int) -> str:
     """Return a receive-only status. This does not create or consume an approval."""
     return "\n".join((
-        "state: REVIEW_REQUEST",
+        "state: RECEIVED",
         f"task_id: {block.get('task_id')}",
         f"repository: {block.get('repository')}",
         f"branch: {block.get('branch') or ''}",

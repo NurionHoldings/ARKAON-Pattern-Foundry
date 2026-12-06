@@ -93,8 +93,20 @@ def contrast_ratio(background: str, text: str) -> float:
     return (darker + 0.05) / (lighter + 0.05)
 
 
-def document_html(token: dict | None = None) -> str:
-    """Build one isolated preview page. The copy and link stay on the fixture."""
+def source_facts(source: str) -> dict | None:
+    """Read the caller's own title, link, and brand. A missing field is not replaced."""
+    import re
+    title = re.search(r"<h1>([^<]+)</h1>", source)
+    link = re.search(r'href="(https://[^"]+)"', source)
+    brand = re.search(r'data-brand="([^"]+)"', source)
+    if not (title and link and brand):
+        return None
+    return {"title": title.group(1), "href": link.group(1), "brand": brand.group(1)}
+
+
+def document_html(token: dict | None = None, facts: dict | None = None) -> str:
+    """Build one isolated preview page from the source facts."""
+    facts = facts or {"title": "시험 상품", "href": "https://example.com/item", "brand": "arkaon"}
     name = "origin" if token is None else str(token["name"])
     layout = "stack" if token is None else str(token["layout"])
     background, text = SURFACES[name if token is not None else "day"]
@@ -115,9 +127,9 @@ a {{ color: {text}; min-height: 44px; }}
 </style>
 </head>
 <body>
-<main data-brand="arkaon" data-route="preview" data-variant="{name}">
-<h1>시험 상품</h1>
-<a href="https://example.com/item">안내</a>
+<main data-brand="{facts['brand']}" data-route="preview" data-variant="{name}">
+<h1>{facts['title']}</h1>
+<a href="{facts['href']}">안내</a>
 </main>
 </body>
 </html>
@@ -130,29 +142,49 @@ def render_isolated(directory: Path, source: str = ORIGIN) -> dict:
         raise ChameleonError("preview directory is missing")
     origin_path = directory / "origin.html"
     before = origin_path.read_bytes() if origin_path.is_file() else None
-    if before is None:
-        origin_path.write_text(document_html(), encoding="utf-8")
-        before = origin_path.read_bytes()
     names = [token["name"] for token in TOKENS]
     protected = "<script" in source or "payment" in source.lower() or "password" in source.lower()
+    facts = None if protected else source_facts(source)
+    preexisting = {name for name in names if (directory / f"variant-{name}.html").is_file()}
+    if facts is None and not protected:
+        return {
+            "execution": "isolated",
+            "delivery": "held",
+            "held": True,
+            "rolled_back": False,
+            "returned": origin_path.read_bytes() == before if before is not None else not origin_path.exists(),
+            "variants": [],
+            "design_score": None,
+            "content_preserved": False,
+        }
+    if before is None:
+        origin_path.write_text(document_html(facts=facts), encoding="utf-8")
+        before = origin_path.read_bytes()
     variants = []
+    created: list[str] = []
     try:
-        if protected:
+        if protected or facts is None:
             raise ChameleonError("protected content cannot be varied")
         for token in TOKENS:
-            page = document_html(token)
-            invariants(source if "시험 상품" in source else ORIGIN, page)
+            if token["name"] in preexisting:
+                raise ChameleonError("an existing variant would be overwritten")
+            page = document_html(token, facts)
+            for required in (facts["title"], facts["href"], f"data-brand=\"{facts['brand']}\""):
+                if required not in page:
+                    raise ChameleonError("source content was not preserved")
             background, text = SURFACES[token["name"]]
             if contrast_ratio(background, text) < 4.5:
                 raise ChameleonError("contrast failed")
             if "@media (max-width: 700px)" not in page or "@media (min-width: 960px)" not in page:
                 raise ChameleonError("viewport css is missing")
             (directory / f"variant-{token['name']}.html").write_text(page, encoding="utf-8")
-            variants.append({"name": token["name"], "hash": snapshot(page), "contrast": round(contrast_ratio(background, text), 2)})
+            created.append(token["name"])
+            variants.append({"name": token["name"], "hash": snapshot(page), "contrast": round(contrast_ratio(background, text), 2), "content_preserved": True})
     except ChameleonError:
-        for name in names:
+        for name in created:
             (directory / f"variant-{name}.html").unlink(missing_ok=True)
-        origin_path.write_bytes(before)
+        if before is not None:
+            origin_path.write_bytes(before)
         return {
             "execution": "isolated",
             "delivery": "isolated-file",

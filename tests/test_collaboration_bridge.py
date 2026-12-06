@@ -8,12 +8,17 @@ from apf.collaboration_bridge import (
     BridgeError,
     audit_does_not_approve,
     comment_cannot_approve,
+    inspect_backlog,
+    judge_case,
     keep_existing_bytes,
     local_approval_matches,
     mock_cursor,
+    prepare_restart,
+    restore_queue_backup,
     review_request,
     self_review,
 )
+from apf.collaboration_engine import CONTINUE_INCIDENT, record_experience
 from apf.development_delegation import BILLING_BLOCK_VERIFIED
 from apf.development_relay import empty_queue, load_queue, locked_update
 from apf.development_watch import plan_watch
@@ -139,9 +144,11 @@ class CollaborationBridgeTests(unittest.TestCase):
         self.assertEqual(result["cost_usd"], 0)
         reviewed = self_review(queue, item, result)
         self.assertFalse(reviewed["verified"])
-        self.assertEqual(queue["unverified"][-1]["reason"], "tests were not run")
+        self.assertIn("tests were not run", queue["unverified"][-1]["reason"])
         self.assertNotIn("bridge:COLLAB-BRIDGE-V1-001", [row.get("signature") for row in queue.get("experiences") or []])
-        text = review_request(item, result)
+        text = review_request(item, result, queue)
+        self.assertIn("state: RECEIVED", text)
+        self.assertNotIn("state: REVIEW_REQUEST", text)
         self.assertIn(f"source_comment_id: {item['source_comment_id']}", text)
         self.assertIn(f"base_sha: {SHA}", text)
         self.assertIn("tests_run: false", text)
@@ -172,6 +179,138 @@ class CollaborationBridgeTests(unittest.TestCase):
             self.assertEqual(keep_existing_bytes(target, b"kept", failed=True), b"kept")
             target.write_bytes(b"changed")
             self.assertEqual(keep_existing_bytes(target, b"kept", failed=True), b"kept")
+
+    def test_transitions_dependencies_and_bad_comments_stay_isolated(self):
+        queue = empty_queue()
+        plan_watch([comment(1, block("TASK_REQUEST", task_id="seed"))], queue, [], NOW)
+        plan_watch([comment(2, block("TASK_REQUEST", task_id="track"))], queue, [], NOW)
+        plan_watch([
+            comment(3, block("DEVELOPMENT_PLAN", task_id="track")),
+            comment(4, block("DEVELOPMENT_PLAN", task_id="track", deduplication_key="forged-key")),
+            comment(5, block("AUDIT_PASS", task_id="track")),
+            comment(6, block("NEXT_TASK", task_id="child", dependencies="track", source_comment_id="operator-session")),
+            comment(7, block("QUEUED_NOT_AUTHORIZED", task_id="child", dependencies="track")),
+        ], queue, [], NOW)
+        tracked = [item for item in queue["bridge_queue"] if item["task_id"] == "track"]
+        self.assertEqual(len(tracked), 1)
+        self.assertEqual(tracked[0]["state"], "DEVELOPMENT_PLAN")
+        self.assertEqual(len(tracked[0]["history"]), 2)
+        self.assertIn("duplicate task", [item["reason"] for item in queue["failures"]])
+        self.assertIn("state transition is not allowed", [item["reason"] for item in queue["failures"]])
+        child = next(item for item in queue["bridge_queue"] if item["task_id"] == "child")
+        self.assertIn("dependency is unfinished: track", child["reasons"])
+        self.assertTrue(any(item["reason"] == "source comment id is not numeric" for item in queue["unprocessed"]))
+        before = json_copy(queue)
+        report = inspect_backlog(queue, [comment(8, block("TASK_REQUEST", task_id="absent"))])
+        self.assertEqual(report["missing"], [8])
+        self.assertTrue(report["readonly"])
+        self.assertEqual(json_copy(queue), before)
+        again = plan_watch([comment(7, block("QUEUED_NOT_AUTHORIZED", task_id="child"))], queue, [], NOW)
+        child_reply = next(item for item in again if item["source_comment_id"] == 7)
+        visible = plan_watch([comment(9, child_reply["body"])], queue, [], NOW)
+        self.assertFalse(any(item["source_comment_id"] == 7 for item in visible))
+
+    def test_only_git_evidence_and_the_ledger_can_confirm_experience(self):
+        queue = empty_queue()
+        plan_watch([comment(1, block("TASK_REQUEST", task_id="seed"))], queue, [], NOW)
+        item = {
+            "task_id": "shown",
+            "source_comment_id": 2,
+            "repository": REPO,
+            "branch": BRANCH,
+            "base_sha": SHA,
+            "acceptance_criteria": "tests pass",
+            "allowed_scope": "src",
+            "test_plan": "unit",
+        }
+        self.assertFalse(self_review(queue, item, {"execution": "mock", "tests_run": False, "test_result": "not-run"})["verified"])
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess_git(repo)
+            sha = subprocess_head(repo)
+            queue["used_approvals"] = ["grant-1"]
+            reviewed = self_review(queue, item, {
+                "execution": "git",
+                "tests_run": True,
+                "test_result": "passed",
+                "test_evidence_sha256": "a" * 64,
+                "head_sha": sha,
+                "approval_digest": "grant-1",
+                "repo": repo,
+                "files": ["note.txt"],
+            })
+        self.assertTrue(reviewed["verified"])
+        text = review_request(item, {"head_sha": sha, "execution": "git", "tests_run": True, "test_result": "passed"}, queue)
+        self.assertIn("state: REVIEW_REQUEST", text)
+
+    def test_restart_plan_backs_up_without_stopping_the_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "development-watch.py"
+            script.write_text("print('watch')\n", encoding="utf-8")
+            queue = root / "queue.json"
+            queue.write_text('{"kept": true}', encoding="utf-8")
+            backup = root / "backup" / "queue.json"
+            plan = prepare_restart(pid=22348, script=script, queue_path=queue, backup_path=backup)
+            self.assertFalse(plan["restart_performed"])
+            self.assertFalse(plan["cursor_called"])
+            queue.write_text('{"kept": false}', encoding="utf-8")
+            restore_queue_backup(backup, queue)
+            self.assertEqual(queue.read_text(encoding="utf-8"), '{"kept": true}')
+
+    def test_recorded_experience_changes_the_fixed_answers(self):
+        incident = dict(CONTINUE_INCIDENT)
+        cases = []
+        for index, action, scope, expected in (
+            (1, "external-test-command", incident["scope"], "prevent"),
+            (2, "restore-from-head", incident["scope"], "prevent"),
+            (3, "external-test-command", incident["scope"], "prevent"),
+            (4, "restore-from-head", incident["scope"], "prevent"),
+            (5, "external-test-command", incident["scope"], "prevent"),
+            (6, "fixed-profile", incident["scope"], "counterexample"),
+            (7, "external-test-command", "live homepage", "not-applicable"),
+            (8, "fixed-profile", "live homepage", "not-applicable"),
+            (9, "external-test-command", incident["scope"], "hold"),
+            (10, "review", incident["scope"], "request-cursor"),
+        ):
+            cases.append({
+                "id": index,
+                "signature": incident["signature"],
+                "conditions": incident["conditions"],
+                "scope": scope,
+                "action": action,
+                "evidence": index != 9,
+                "needs_cursor": index == 10,
+                "objective": "inspect the isolated preview",
+                "expected": expected,
+            })
+        empty = {"experiences": []}
+        learned = {"experiences": []}
+        record_experience(learned, outcome="failure", **incident)
+        without = [judge_case(empty, case)["decision"] for case in cases]
+        with_dna = [judge_case(learned, case)["decision"] for case in cases]
+        self.assertEqual(with_dna, [case["expected"] for case in cases])
+        self.assertGreater(without.count("not-applicable"), with_dna.count("not-applicable"))
+        self.assertTrue(all(judge_case(learned, case)["cursor_called"] is False for case in cases))
+
+
+def json_copy(document):
+    import json
+    return json.loads(json.dumps(document))
+
+
+def subprocess_git(repo: Path) -> None:
+    import subprocess
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    (repo / "note.txt").write_text("kept\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", "note.txt"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
+
+
+def subprocess_head(repo: Path) -> str:
+    import subprocess
+    completed = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True)
+    return completed.stdout.strip()
 
 
 if __name__ == "__main__":

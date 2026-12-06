@@ -46,6 +46,15 @@ class ChameleonEngineTests(unittest.TestCase):
             self.assertIn("@media (min-width: 960px)", page)
             self.assertIn("시험 상품", page)
             self.assertIn("https://example.com/item", page)
+            (root / "variant-day.html").write_text("OLD", encoding="utf-8")
+            failed_again = render_isolated(root, ORIGIN + "<script>")
+            self.assertTrue(failed_again["rolled_back"])
+            self.assertEqual((root / "variant-day.html").read_text(encoding="utf-8"), "OLD")
+            held = render_isolated(root, "지원하지 않는 원본")
+            self.assertTrue(held["held"])
+            self.assertFalse(held["content_preserved"])
+            self.assertIsNone(held["design_score"])
+            self.assertEqual((root / "variant-day.html").read_text(encoding="utf-8"), "OLD")
 
 
 if __name__ == "__main__":

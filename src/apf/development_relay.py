@@ -45,6 +45,9 @@ def empty_queue() -> dict:
         "bridge_seen": [],
         "bridge_watermark_set": False,
         "unverified": [],
+        "unprocessed": [],
+        "verified_results": [],
+        "bridge_pending": [],
     }
 
 
