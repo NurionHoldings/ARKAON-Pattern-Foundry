@@ -368,6 +368,52 @@ class SupervisorGuardTests(unittest.TestCase):
                 saved = self.relay.load_queue(path)["budget_ledger"]
                 self.assertEqual([row["task_id"] for row in saved["reservations"]], ["pending", "small"])
 
+    def test_paid_pilot_target_warns_without_relaxing_provider_period_bounds(self):
+        now = datetime(2026, 12, 6, 6, 0, tzinfo=timezone.utc)
+        queue = self.relay.empty_queue()
+        preview = self.control.preview_paid_pilot_budget
+        fit = preview(queue, now=now, estimated_total_krw=4800,
+                      provider_day_bound_krw=6000, provider_month_bound_krw=6000)
+        self.assertTrue(fit["target_exceeded"])
+        self.assertTrue(fit["budget_bounds_fit"])
+        self.assertFalse(fit["reservation_allowed"])
+        self.assertFalse(fit["execution_allowed"])
+        self.assertFalse(fit["cursor_called"])
+        self.assertIsNone(fit["actual_cost_krw"])
+        self.assertEqual(queue["budget_ledger"], {})
+        self.assertFalse(preview(queue, now=now, estimated_total_krw=2000)["target_exceeded"])
+        for day_bound in (None, True, 10001):
+            with self.subTest(day_bound=day_bound):
+                result = preview(queue, now=now, provider_day_bound_krw=day_bound,
+                                 provider_month_bound_krw=10000)
+                self.assertFalse(result["budget_bounds_fit"])
+                self.assertIn("KST day", result["reasons"][0])
+        excess = preview(queue, now=now, estimated_total_krw=100,
+                         provider_day_bound_krw=10000, provider_month_bound_krw=30001)
+        self.assertFalse(excess["budget_bounds_fit"])
+        self.assertIn("KST month", excess["reasons"][0])
+
+    def test_paid_pilot_preview_counts_old_holds_and_blocks_unsettled_second_attempt(self):
+        now = datetime(2026, 12, 6, 6, 0, tzinfo=timezone.utc)
+        queue = self.relay.empty_queue()
+        queue["budget_ledger"] = {
+            "spent": [
+                {"day": "2026-12-06", "month": "2026-12", "reserve_krw": 2000},
+                {"day": "2026-12-05", "month": "2026-12", "reserve_krw": 24000},
+            ],
+            "reservations": [{"day": "2026-11-30", "month": "2026-11", "reserve_krw": 1000}],
+        }
+        before = json.dumps(queue)
+        preview = self.control.preview_paid_pilot_budget
+        bounds = {"provider_day_bound_krw": 7000, "provider_month_bound_krw": 3000}
+        first = preview(queue, now=now, **bounds)
+        self.assertTrue(first["budget_bounds_fit"])
+        self.assertEqual((first["remaining_day_krw"], first["remaining_month_krw"]), (7000, 3000))
+        second = preview(queue, now=now, second_attempt=True, **bounds)
+        self.assertFalse(second["budget_bounds_fit"])
+        self.assertIn("unsettled budget reservation blocks another pilot attempt", second["reasons"])
+        self.assertEqual(json.dumps(queue), before)
+
     def test_isolated_readiness_never_passes_comment_content_or_secrets_to_cli(self):
         module = self.probe
         comment = {

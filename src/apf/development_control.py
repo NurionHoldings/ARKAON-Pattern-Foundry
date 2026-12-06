@@ -535,6 +535,7 @@ def agent_readiness(*, version: str, installed: bool, approval_mode: str, billin
 OPERATOR_MONTHLY_LIMIT_KRW = 30000
 OPERATOR_DAILY_LIMIT_KRW = 10000
 PROPOSED_TASK_LIMIT_KRW = 1000
+PAID_PILOT_TASK_TARGET_KRW = 2000
 _BUDGET_BUFFER_BPS = 2000
 KST = ZoneInfo("Asia/Seoul")
 
@@ -642,6 +643,50 @@ def _budget_totals(state: dict) -> dict:
         "spent_month_krw": total(state["spent"], "month", month),
         "reserved_day_krw": pending,
         "reserved_month_krw": pending,
+    }
+
+
+def preview_paid_pilot_budget(
+    queue: dict, *, now: datetime, estimated_total_krw: int | None = None,
+    provider_day_bound_krw: int | None = None, provider_month_bound_krw: int | None = None,
+    second_attempt: bool = False,
+) -> dict:
+    """Dry assessment for the target-budget pilot; numbers here grant no authority.
+
+    The bounds are independently verified worst-case additional charges per KST window,
+    including other unaccounted charges, tax, exchange and fees. A billed monthly
+    limit without those guarantees must not be used as either bound.
+    """
+    state = _budget_state(queue, now)
+    totals = _budget_totals(state)
+    remaining = {
+        "day": OPERATOR_DAILY_LIMIT_KRW - totals["spent_day_krw"] - totals["reserved_day_krw"],
+        "month": OPERATOR_MONTHLY_LIMIT_KRW - totals["spent_month_krw"] - totals["reserved_month_krw"],
+    }
+    reasons = []
+    for window, bound in (("day", provider_day_bound_krw), ("month", provider_month_bound_krw)):
+        if type(bound) is not int or bound < 0:
+            reasons.append(f"provider-enforced KST {window} charge bound is not verified")
+        elif bound > remaining[window]:
+            reasons.append(f"provider KST {window} charge bound exceeds remaining operator budget")
+    if second_attempt and state["reservations"]:
+        reasons.append("unsettled budget reservation blocks another pilot attempt")
+    if estimated_total_krw is not None and (
+        type(estimated_total_krw) is not int or estimated_total_krw < 0
+    ):
+        raise ValueError("estimated total must be a nonnegative amount in whole KRW")
+    return {
+        "task_target_krw": PAID_PILOT_TASK_TARGET_KRW,
+        "target_exceeded": estimated_total_krw > PAID_PILOT_TASK_TARGET_KRW
+        if estimated_total_krw is not None else None,
+        "remaining_day_krw": remaining["day"],
+        "remaining_month_krw": remaining["month"],
+        "budget_bounds_fit": not reasons,
+        "reasons": reasons,
+        "reservation_allowed": False,
+        "execution_allowed": False,
+        "cursor_called": False,
+        "actual_cost_krw": None,
     }
 
 
