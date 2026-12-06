@@ -194,6 +194,10 @@ class PilotJournal:
             db.execute("CREATE TABLE IF NOT EXISTS process_receipt "
                        "(request TEXT, ordinal INTEGER, outcome BLOB, PRIMARY KEY(request, ordinal), "
                        "FOREIGN KEY(request, ordinal) REFERENCES attempt(request, ordinal))")
+            db.execute("CREATE TABLE IF NOT EXISTS result_delivery "
+                       "(request TEXT, ordinal INTEGER, delivery_key TEXT NOT NULL UNIQUE, "
+                       "comment_id INTEGER UNIQUE, PRIMARY KEY(request, ordinal), "
+                       "FOREIGN KEY(request, ordinal) REFERENCES process_receipt(request, ordinal))")
             return db
         except Exception:
             db.close()
@@ -388,21 +392,69 @@ class PilotJournal:
             db.commit()
 
     def verified_agent_outbox(self) -> list[dict]:
-        """Restart-safe outbox view; delivery/acknowledgement remain on the trusted side."""
+        """Revalidate signed results at export, and expose only public-safe fields."""
         with closing(self._open()) as db:
             rows = db.execute(
-                "SELECT ordinal, task, evidence FROM attempt JOIN process_receipt USING(request, ordinal) "
+                "SELECT ordinal, task, evidence, outcome, scope, assertion, comment_id "
+                "FROM attempt JOIN process_receipt USING(request, ordinal) JOIN approval USING(request) "
+                "LEFT JOIN result_delivery USING(request, ordinal) "
                 "WHERE request = ? AND outcome IS NOT NULL AND evidence IS NOT NULL ORDER BY ordinal",
                 (REQUEST_ID,),
             ).fetchall()
-        return [
-            {"ordinal": ordinal, "task_digest": task, **{
-                key: json.loads(evidence)["report"][key]
+        result = []
+        for ordinal, task, evidence, outcome, raw_scope, raw_assertion, comment_id in rows:
+            scope = json.loads(raw_scope)
+            verify_owner(scope, json.loads(raw_assertion), credential_id=self.credential_id,
+                         public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
+            signed = json.loads(evidence)
+            report = signed["report"]
+            self._verify_result_signature(report, bytes.fromhex(signed["signature"]))
+            digest = challenge(scope).hex()
+            if (
+                report.get("scope") != digest or report.get("ordinal") != ordinal
+                or report.get("task") != task or scope["task_digests"][ordinal - 1] != task
+                or report.get("process_receipt_sha256") != sha256(outcome).hexdigest()
+                or json.loads(outcome).get("status") != "exited"
+            ):
+                raise ActivationDenied("outbox result does not match signed process evidence")
+            source = report.get("source_comment_id")
+            result.append({"ordinal": ordinal, "task_digest": task, "source_comment_id": (
+                source if type(source) is int and source > 0 else None
+            ), "delivery_key": sha256(_json(["asv-result-v1", digest, ordinal, task])).hexdigest(),
+                "comment_id": comment_id, **{
+                key: report[key]
                 for key in ("result_sha", "test_log_sha256", "provider_event_sha256",
                             "additional_cost_krw", "process_receipt_sha256")
-            }}
-            for ordinal, task, evidence in rows
-        ]
+            }})
+        return result
+
+    def claim_agent_delivery(self, ordinal: int, key: str) -> bool:
+        """At most one sender may try a POST; an interrupted claim only reconciles by GET."""
+        with closing(self._open()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT delivery_key FROM result_delivery WHERE request = ? AND ordinal = ?",
+                (REQUEST_ID, ordinal),
+            ).fetchone()
+            if existing is not None:
+                if existing[0] != key:
+                    raise ActivationDenied("delivery key does not match reserved attempt")
+                return False
+            db.execute("INSERT INTO result_delivery VALUES (?, ?, ?, NULL)", (REQUEST_ID, ordinal, key))
+            db.commit()
+        return True
+
+    def confirm_agent_delivery(self, ordinal: int, key: str, comment_id: int) -> None:
+        if type(comment_id) is not int or comment_id <= 0:
+            raise ActivationDenied("invalid delivery acknowledgement")
+        with closing(self._open()) as db:
+            result = db.execute(
+                "UPDATE result_delivery SET comment_id = ? WHERE request = ? AND ordinal = ? "
+                "AND delivery_key = ? AND (comment_id IS NULL OR comment_id = ?)",
+                (comment_id, REQUEST_ID, ordinal, key, comment_id),
+            )
+            if result.rowcount != 1:
+                raise ActivationDenied("delivery acknowledgement does not match reservation")
 
     def counts(self) -> tuple[int, int]:
         with closing(self._open()) as db:

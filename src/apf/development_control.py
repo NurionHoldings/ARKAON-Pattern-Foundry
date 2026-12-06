@@ -1,4 +1,4 @@
-"""Read-only development control. This module does not call Cursor or restart the watcher."""
+"""Development control and protected result delivery. No Cursor or watcher activation."""
 from __future__ import annotations
 
 import html
@@ -1486,6 +1486,108 @@ def publish_allowed(*, fixture: bool, requested: bool) -> bool:
     if fixture:
         return False
     return bool(requested)
+
+
+_RESULT_ISSUE = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/191"
+_RESULT_ISSUE_URL = f"https://api.github.com/{_RESULT_ISSUE}"
+_RESULT_COMMENT = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/comments"
+
+
+class _GitHubAgentResultSender:
+    """Transport for an installed, independently pinned GitHub sender identity."""
+
+    def __init__(self, *, gh: Path, cwd: Path, env: dict[str, str], actor_id: int):
+        if not gh.is_absolute() or type(actor_id) is not int or actor_id <= 0:
+            raise RuntimeError("protected GitHub sender identity is required")
+        self.gh, self.cwd, self.env, self.actor_id = gh, cwd, dict(env), actor_id
+
+    def _api(self, args: list[str], payload: bytes | None = None):
+        source = {"stdin": subprocess.DEVNULL} if payload is None else {"input": payload}
+        try:
+            instance = subprocess.run(
+                [str(self.gh), "api", "--hostname", "github.com", *args],
+                cwd=self.cwd, env=self.env, capture_output=True, check=True, timeout=30, **source,
+            )
+            return json.loads(instance.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise RuntimeError("trusted GitHub result transport failed") from None
+
+    def _read(self, comment_id: int) -> dict:
+        if type(comment_id) is not int or comment_id <= 0:
+            raise RuntimeError("invalid GitHub result comment identifier")
+        row = self._api(["--method", "GET", f"{_RESULT_COMMENT}/{comment_id}"])
+        if not isinstance(row, dict) or row.get("id") != comment_id or row.get("issue_url") != _RESULT_ISSUE_URL:
+            raise RuntimeError("comment is outside Foundry issue 191")
+        return row
+
+    def check_source(self, comment_id: int) -> None:
+        self._read(comment_id)
+
+    def _matches(self, row: dict, body: str) -> bool:
+        return (
+            isinstance(row, dict) and row.get("issue_url") == _RESULT_ISSUE_URL
+            and isinstance(row.get("user"), dict) and type(row["user"].get("id")) is int
+            and row["user"]["id"] == self.actor_id
+            and row.get("body") == body and type(row.get("id")) is int and row["id"] > 0
+        )
+
+    def lookup(self, body: str) -> int | None:
+        pages = self._api(["--method", "GET", "--paginate", "--slurp", f"{_RESULT_ISSUE}/comments"])
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise RuntimeError("invalid GitHub result reconciliation response")
+        matches = {row["id"] for page in pages for row in page if self._matches(row, body)}
+        if len(matches) > 1:
+            raise RuntimeError("ambiguous GitHub result delivery")
+        return next(iter(matches), None)
+
+    def post_and_confirm(self, body: str) -> int:
+        # Source text never supplies an endpoint, argument, credential or body field.
+        actor = self._api(["--method", "GET", "user"])
+        if not isinstance(actor, dict) or actor.get("id") != self.actor_id:
+            raise RuntimeError("GitHub sender no longer matches pinned identity")
+        row = self._api(
+            ["--method", "POST", f"{_RESULT_ISSUE}/comments", "--input", "-"],
+            json.dumps({"body": body}).encode(),
+        )
+        if not self._matches(row, body) or not self._matches(self._read(row["id"]), body):
+            raise RuntimeError("GitHub result delivery was not confirmed")
+        return row["id"]
+
+
+def _protected_result_sender() -> _GitHubAgentResultSender:
+    # The interactive gh login is not the installed, least-privilege result sender.
+    raise RuntimeError("protected GitHub result sender is not provisioned")
+
+
+def deliver_verified_agent_result(journal, ordinal: int) -> dict:
+    """Local trusted delivery only; ambiguous writes reconcile by GET, never by reposting."""
+    rows = [row for row in journal.verified_agent_outbox() if row["ordinal"] == ordinal]
+    if len(rows) != 1 or type(ordinal) is not int or rows[0]["source_comment_id"] is None:
+        raise RuntimeError("independently signed result and source are required")
+    row = rows[0]
+    key = row["delivery_key"]
+    hashes = ("delivery_key", "task_digest", "result_sha", "test_log_sha256",
+              "provider_event_sha256", "process_receipt_sha256")
+    if any(not isinstance(row[name], str)
+           or not re.fullmatch(r"[0-9a-f]{40}" if name == "result_sha" else r"[0-9a-f]{64}", row[name])
+           for name in hashes) or type(row["additional_cost_krw"]) is not int or row["additional_cost_krw"] != 0:
+        raise RuntimeError("invalid public result evidence")
+    if row["comment_id"] is not None:
+        return {"state": "confirmed", "comment_id": row["comment_id"]}
+    sender = _protected_result_sender()
+    sender.check_source(row["source_comment_id"])
+    body = "\n".join((
+        "ARKAON Supervisor: independently verified result",
+        f"source_comment_id: {row['source_comment_id']}", f"attempt: {ordinal}",
+        *(f"{name}: {row[name]}" for name in hashes), "additional_cost_krw: 0",
+    ))
+    existing = sender.lookup(body)
+    claimed = journal.claim_agent_delivery(ordinal, key)
+    if existing is None and not claimed:
+        return {"state": "awaiting-reconciliation", "comment_id": None}
+    comment_id = existing if existing is not None else sender.post_and_confirm(body)
+    journal.confirm_agent_delivery(ordinal, key, comment_id)
+    return {"state": "confirmed", "comment_id": comment_id}
 
 
 def compare_git_identity(*, head_sha: str, expected_sha: str, committed: dict, worktree: dict) -> dict:

@@ -1,10 +1,12 @@
 import base64
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -15,7 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
 from apf.development_control import exchange_watcher, included_usage_gate
-from apf import cli_readiness_probe, development_executor
+from apf import cli_readiness_probe, development_control, development_executor
 from apf.supervisor_activation import (
     MODELS,
     ORIGIN,
@@ -220,6 +222,87 @@ class OwnerActivationTests(unittest.TestCase):
             self.consume(TASKS[1], journal=self.open_journal(), observed_scope=context)
         self.assertEqual(self.journal.counts(), (1, 0))
         self.assertEqual(self.journal.verified_agent_outbox(), [])
+
+    def verified_delivery_fixture(self):
+        context = self.scoped_authority()
+        self.journal.consume_before_launch(TASKS[0], head=HEAD, pid=4242, started_at=STARTED, now=NOW,
+                                           observed_scope=context, require_process_receipt=True)
+        receipt = self.journal.record_process_receipt(
+            1, {"status": "exited", "exit_code": 0, "elapsed_ms": 70, "spawned": True},
+        )
+        self.verify_result({**self.result(), "base_sha": HEAD, "process_receipt_sha256": receipt,
+                            "source_comment_id": 321, "private_metadata": "not for GitHub"})
+
+    def test_delivery_recovers_lost_response_without_posting_twice(self):
+        self.verified_delivery_fixture()
+        control = development_control
+        issue = control._RESULT_ISSUE_URL
+        sender = control._GitHubAgentResultSender(
+            gh=Path(__file__).resolve(), cwd=self.path.parent, env={}, actor_id=42,
+        )
+        comments = []
+        requests = []
+
+        def api(args, payload=None):
+            requests.append(args)
+            if args[-1].endswith("/321"):
+                return {"id": 321, "issue_url": issue, "body": "untrusted arbitrary comment"}
+            if "--paginate" in args:
+                return [comments]
+            if args[-1] == "user":
+                return {"id": 42}
+            self.assertEqual(args, ["--method", "POST", control._RESULT_ISSUE + "/comments", "--input", "-"])
+            body = json.loads(payload)["body"]
+            self.assertNotIn("not for GitHub", body)
+            self.assertNotIn("untrusted arbitrary comment", body)
+            comments.extend([
+                {"id": 444, "issue_url": issue, "user": {"id": 9}, "body": body},
+                {"id": 555, "issue_url": issue, "user": {"id": 42}, "body": body},
+            ])
+            raise RuntimeError("response lost after POST")
+
+        deliver = control.deliver_verified_agent_result
+        with patch.object(control, "_protected_result_sender", return_value=sender), \
+                patch.object(sender, "_api", side_effect=api):
+            with self.assertRaisesRegex(RuntimeError, "response lost"):
+                deliver(self.journal, 1)
+            reopened = self.open_journal()
+            posted = comments.pop()
+            self.assertEqual(deliver(reopened, 1), {"state": "awaiting-reconciliation", "comment_id": None})
+            comments.append(posted)
+            self.assertEqual(deliver(reopened, 1), {"state": "confirmed", "comment_id": 555})
+            self.assertEqual(deliver(self.open_journal(), 1), {"state": "confirmed", "comment_id": 555})
+        self.assertEqual(sum("POST" in args for args in requests), 1)
+
+    def test_outbox_never_exports_an_unverified_or_tampered_result(self):
+        self.verified_delivery_fixture()
+        deliver = development_control.deliver_verified_agent_result
+        with self.assertRaisesRegex(RuntimeError, "not provisioned"):
+            deliver(self.journal, 1)
+        with closing(sqlite3.connect(self.path)) as db:
+            row = json.loads(db.execute("SELECT evidence FROM attempt").fetchone()[0])
+            row["report"]["source_comment_id"] = 999
+            db.execute("UPDATE attempt SET evidence = ?", (json.dumps(row),))
+            db.commit()
+        with self.assertRaisesRegex(ActivationDenied, "independent verifier signature"):
+            deliver(self.journal, 1)
+
+    def test_result_transport_requires_pinned_author_and_matching_receipt(self):
+        control = development_control
+        sender = control._GitHubAgentResultSender(
+            gh=Path(__file__).resolve(), cwd=self.path.parent, env={}, actor_id=42,
+        )
+        body = "public fixture only"
+        receipt = {"id": 91, "user": {"id": 42}, "issue_url": control._RESULT_ISSUE_URL, "body": body}
+        with patch.object(sender, "_api", side_effect=[{"id": 9}]) as api:
+            with self.assertRaisesRegex(RuntimeError, "pinned identity"):
+                sender.post_and_confirm(body)
+            self.assertEqual(api.call_count, 1)
+        with patch.object(sender, "_api", side_effect=[{"id": 42}, receipt, {**receipt, "body": "changed"}]):
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                sender.post_and_confirm(body)
+        with patch.object(sender, "_api", side_effect=[{"id": 42}, receipt, receipt]):
+            self.assertEqual(sender.post_and_confirm(body), 91)
 
     def test_hash_without_verified_owner_does_not_create_approval(self):
         for fixture in ({}, self.assertion(flags=0x01), self.assertion(origin="http://localhost"),
