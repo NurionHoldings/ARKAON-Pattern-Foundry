@@ -61,7 +61,15 @@ def _decode(value: str) -> bytes:
 
 
 def build_scope(*, model: str, head: str, pid: int, started_at: str, expires_at: str,
-                paths: tuple[str, ...], task_digests: tuple[str, ...], nonce: str | None = None) -> dict:
+                paths: tuple[str, ...], task_digests: tuple[str, ...], nonce: str | None = None,
+                intent_digest: str | None = None, operations: tuple[str, ...] | None = None) -> dict:
+    scoped = intent_digest is not None or operations is not None
+    if scoped and (
+        not isinstance(intent_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", intent_digest)
+        or not operations or len(set(operations)) != len(operations)
+        or not set(operations) <= set(OPERATIONS) or "RUN_INCLUDED_CYCLE" not in operations
+    ):
+        raise ActivationDenied("invalid scoped authority")
     if nonce is None:
         nonce = token_hex(32)
     safe_paths = (
@@ -73,12 +81,13 @@ def build_scope(*, model: str, head: str, pid: int, started_at: str, expires_at:
     if not (
         model in MODELS and re.fullmatch(r"[0-9a-f]{40}", head)
         and type(pid) is int and pid > 0 and safe_paths
-        and len(task_digests) == len(set(task_digests)) == MAX_ATTEMPTS
+        and len(set(task_digests)) == len(task_digests)
+        and (1 <= len(task_digests) <= MAX_ATTEMPTS if scoped else len(task_digests) == MAX_ATTEMPTS)
         and all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in task_digests)
         and re.fullmatch(r"[0-9a-f]{64}", nonce)
     ):
         raise ActivationDenied("invalid pilot scope")
-    return {
+    scope = {
         "version": 1, "request_id": REQUEST_ID, "source_comment": 7452033575,
         "repository": REPOSITORY, "branch": BRANCH, "model": model, "fast": False,
         "pool": POOL, "additional_cost_krw": 0, "max_attempts": MAX_ATTEMPTS,
@@ -86,31 +95,39 @@ def build_scope(*, model: str, head: str, pid: int, started_at: str, expires_at:
         "expires_at": _utc(expires_at).isoformat(), "paths": sorted(paths),
         "operations": list(OPERATIONS), "task_digests": list(task_digests), "nonce": nonce,
     }
+    if scoped:
+        from apf.development_control import (
+            OPERATOR_DAILY_LIMIT_KRW, OPERATOR_MONTHLY_LIMIT_KRW, PAID_PILOT_TASK_TARGET_KRW,
+        )
+
+        scope.update(
+            version=2, operations=sorted(operations), intent_digest=intent_digest,
+            max_attempts=len(task_digests), revocation_scope="entire-signed-scope",
+            budget={"mode": "included-only", "day_krw": OPERATOR_DAILY_LIMIT_KRW,
+                    "month_krw": OPERATOR_MONTHLY_LIMIT_KRW, "target_krw": PAID_PILOT_TASK_TARGET_KRW},
+        )
+    return scope
 
 
 def challenge(scope: dict) -> bytes:
     return sha256(b"ARKAON-SUPERVISOR-OWNER/v1\0" + _json(scope)).digest()
 
 
+def revocation_challenge(scope: dict) -> bytes:
+    return sha256(b"ARKAON-SUPERVISOR-REVOKE/v1\0" + challenge(scope)).digest()
+
+
 def result_payload(evidence: dict) -> bytes:
     return b"ARKAON-SUPERVISOR-VERIFIED-RESULT/v1\0" + _json(evidence)
 
 
-def verify_owner(scope: dict, assertion: dict, *, credential_id: bytes, public_key_der: bytes,
-                 now: datetime) -> None:
-    """Verify user presence and verification against a pre-enrolled ES256 credential."""
+def _verify_assertion(expected: bytes, assertion: dict, *, credential_id: bytes,
+                      public_key_der: bytes) -> None:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
     try:
-        canonical = build_scope(model=scope["model"], head=scope["head"], pid=scope["pid"],
-                                started_at=scope["started_at"], expires_at=scope["expires_at"],
-                                paths=tuple(scope["paths"]),
-                                task_digests=tuple(scope["task_digests"]), nonce=scope["nonce"])
-        if (_json(canonical) != _json(scope) or now.utcoffset() is None
-                or not _utc(scope["started_at"]) <= now < _utc(scope["expires_at"])):
-            raise ActivationDenied("invalid or expired owner scope")
         raw_client = _decode(assertion["clientDataJSON"])
         client = json.loads(raw_client)
         auth = _decode(assertion["authenticatorData"])
@@ -118,7 +135,7 @@ def verify_owner(scope: dict, assertion: dict, *, credential_id: bytes, public_k
             _decode(assertion["id"]) != credential_id
             or client.get("type") != "webauthn.get" or client.get("origin") != ORIGIN
             or client.get("crossOrigin", False) is not False
-            or client.get("challenge") != _b64(challenge(scope))
+            or client.get("challenge") != _b64(expected)
             or len(auth) < 37 or auth[:32] != sha256(RP_ID.encode()).digest()
             or auth[32] & 0x05 != 0x05
         ):
@@ -130,6 +147,25 @@ def verify_owner(scope: dict, assertion: dict, *, credential_id: bytes, public_k
                    ec.ECDSA(hashes.SHA256()))
     except (AttributeError, InvalidSignature, KeyError, TypeError, ValueError) as error:
         raise ActivationDenied("owner authentication rejected") from error
+
+
+def verify_owner(scope: dict, assertion: dict, *, credential_id: bytes, public_key_der: bytes,
+                 now: datetime) -> None:
+    """Verify the exact signed scope against a pre-enrolled ES256 credential."""
+    try:
+        extra = ({"intent_digest": scope["intent_digest"], "operations": tuple(scope["operations"])}
+                 if scope["version"] == 2 else {})
+        canonical = build_scope(model=scope["model"], head=scope["head"], pid=scope["pid"],
+                                started_at=scope["started_at"], expires_at=scope["expires_at"],
+                                paths=tuple(scope["paths"]), task_digests=tuple(scope["task_digests"]),
+                                nonce=scope["nonce"], **extra)
+        if (_json(canonical) != _json(scope) or now.utcoffset() is None
+                or not _utc(scope["started_at"]) <= now < _utc(scope["expires_at"])):
+            raise ActivationDenied("invalid or expired owner scope")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ActivationDenied("owner authentication rejected") from error
+    _verify_assertion(challenge(scope), assertion, credential_id=credential_id,
+                      public_key_der=public_key_der)
 
 
 class PilotJournal:
@@ -152,6 +188,9 @@ class PilotJournal:
             db.execute("CREATE TABLE IF NOT EXISTS attempt "
                        "(request TEXT REFERENCES approval(request), ordinal INTEGER CHECK(ordinal IN (1,2)), "
                        "task TEXT NOT NULL, evidence TEXT, PRIMARY KEY(request, ordinal), UNIQUE(request, task))")
+            db.execute("CREATE TABLE IF NOT EXISTS revocation "
+                       "(request TEXT PRIMARY KEY REFERENCES approval(request), scope_digest TEXT NOT NULL, "
+                       "revoked_at TEXT NOT NULL, assertion BLOB NOT NULL)")
             return db
         except Exception:
             db.close()
@@ -167,8 +206,28 @@ class PilotJournal:
             except sqlite3.IntegrityError as error:
                 raise ActivationDenied("pilot approval already exists; attempts cannot be reset") from error
 
+    def revoke(self, scope_digest: str, assertion: dict, *, now: datetime) -> None:
+        """Permanently stop new attempts in this exact scope; preserve attempts and results."""
+        if now.utcoffset() is None:
+            raise ActivationDenied("timezone required")
+        with closing(self._open()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT scope, assertion FROM approval WHERE request = ?", (REQUEST_ID,)).fetchone()
+            if row is None:
+                raise ActivationDenied("no signed owner approval")
+            scope, original = map(json.loads, row)
+            if scope_digest != challenge(scope).hex():
+                raise ActivationDenied("revocation scope differs from signed scope")
+            verify_owner(scope, original, credential_id=self.credential_id,
+                         public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
+            _verify_assertion(revocation_challenge(scope), assertion,
+                              credential_id=self.credential_id, public_key_der=self.public_key_der)
+            db.execute("INSERT OR IGNORE INTO revocation VALUES (?, ?, ?, ?)",
+                       (REQUEST_ID, scope_digest, now.astimezone(timezone.utc).isoformat(), _json(assertion)))
+            db.commit()
+
     def consume_before_launch(self, task_digest: str, *, head: str, pid: int, started_at: str,
-                              now: datetime) -> int:
+                              now: datetime, observed_scope: dict | None = None) -> int:
         """Charge one attempt before dispatch. A crash or failure never refunds a slot."""
         with closing(self._open()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -176,19 +235,29 @@ class PilotJournal:
                              (REQUEST_ID,)).fetchone()
             if row is None:
                 raise ActivationDenied("no signed owner approval")
+            if db.execute("SELECT 1 FROM revocation WHERE request = ?", (REQUEST_ID,)).fetchone():
+                raise ActivationDenied("signed owner approval revoked")
             scope, assertion = map(json.loads, row)
             verify_owner(scope, assertion, credential_id=self.credential_id,
                          public_key_der=self.public_key_der, now=now)
-            if (head, pid, _utc(started_at).isoformat()) != (
-                scope["head"], scope["pid"], scope["started_at"]
-            ):
-                raise ActivationDenied("live identity differs from signed scope")
             rows = db.execute("SELECT evidence FROM attempt WHERE request = ? ORDER BY ordinal",
                               (REQUEST_ID,)).fetchall()
-            if len(rows) >= MAX_ATTEMPTS:
-                raise ActivationDenied("two attempts already consumed")
+            if len(rows) >= scope["max_attempts"]:
+                raise ActivationDenied("two attempts already consumed" if scope["version"] == 1
+                                       else "signed attempt limit already consumed")
             if rows and rows[-1][0] is None:
                 raise ActivationDenied("prior attempt failed or is unverified; no automatic retry")
+            expected_head = scope["head"]
+            if scope["version"] == 2:
+                expected_scope = {key: scope[key] for key in
+                                  ("repository", "branch", "model", "fast", "paths", "intent_digest", "budget")}
+                expected_scope.update(operation="RUN_INCLUDED_CYCLE", worktree_clean=True)
+                if _json(observed_scope) != _json(expected_scope):
+                    raise ActivationDenied("observed work differs from signed scope")
+                if rows:
+                    expected_head = self._checkpoint_head(scope, rows[-1][0])
+            if (head, pid, _utc(started_at).isoformat()) != (expected_head, scope["pid"], scope["started_at"]):
+                raise ActivationDenied("live identity differs from signed scope or verified checkpoint")
             if task_digest != scope["task_digests"][len(rows)]:
                 raise ActivationDenied("task not next in signed scope")
             ordinal = len(rows) + 1
@@ -196,14 +265,35 @@ class PilotJournal:
             db.commit()
             return ordinal
 
-    def record_verified_result(self, ordinal: int, *, evidence: dict, signature: bytes) -> None:
-        """Only the independently configured verifier can record proof of tests and net cost."""
+    def _verify_result_signature(self, evidence: dict, signature: bytes) -> None:
         from cryptography.exceptions import InvalidSignature
 
         try:
             self.verifier_key.verify(signature, result_payload(evidence))
         except (InvalidSignature, TypeError, ValueError) as error:
             raise ActivationDenied("independent verifier signature required") from error
+
+    def _checkpoint_head(self, scope: dict, stored: str) -> str:
+        try:
+            checkpoint = json.loads(stored)
+            prior = checkpoint["report"]
+            self._verify_result_signature(prior, bytes.fromhex(checkpoint["signature"]))
+            if (
+                prior["scope"] != challenge(scope).hex() or prior["ordinal"] != 1
+                or prior["task"] != scope["task_digests"][0] or prior["base_sha"] != scope["head"]
+                or not re.fullmatch(r"[0-9a-f]{40}", prior["result_sha"])
+                or prior["result_sha"] == scope["head"]
+            ):
+                raise ActivationDenied("checkpoint scope mismatch")
+            return prior["result_sha"]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ActivationDenied("verified checkpoint is invalid") from error
+
+    def record_verified_result(self, ordinal: int, *, evidence: dict, signature: bytes) -> None:
+        """Only the independently configured verifier can record proof of tests and net cost."""
+        if type(ordinal) is not int or not 1 <= ordinal <= MAX_ATTEMPTS:
+            raise ActivationDenied("invalid attempt ordinal")
+        self._verify_result_signature(evidence, signature)
         with closing(self._open()) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -216,11 +306,23 @@ class PilotJournal:
             # Validate the immutable approval even if result collection starts after expiry.
             verify_owner(scope, assertion, credential_id=self.credential_id,
                          public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
+            expected_base = scope["head"]
+            if scope["version"] == 2:
+                if ordinal == 2:
+                    prior = db.execute(
+                        "SELECT evidence FROM attempt WHERE request = ? AND ordinal = 1", (REQUEST_ID,),
+                    ).fetchone()
+                    if prior is None or prior[0] is None:
+                        raise ActivationDenied("no verified checkpoint")
+                    expected_base = self._checkpoint_head(scope, prior[0])
+                if evidence.get("base_sha") != expected_base:
+                    raise ActivationDenied("result base differs from verified checkpoint")
             if not (
-                evidence.get("scope") == challenge(scope).hex() and evidence.get("ordinal") == ordinal
+                evidence.get("scope") == challenge(scope).hex()
+                and type(evidence.get("ordinal")) is int and evidence["ordinal"] == ordinal
                 and evidence.get("task") == row[2]
                 and re.fullmatch(r"[0-9a-f]{40}", str(evidence.get("result_sha", "")))
-                and evidence["result_sha"] != scope["head"]
+                and evidence["result_sha"] != expected_base
                 and re.fullmatch(r"[0-9a-f]{64}", str(evidence.get("test_log_sha256", "")))
                 and re.fullmatch(r"[0-9a-f]{64}", str(evidence.get("provider_event_sha256", "")))
                 and evidence.get("test_exit") == 0 and type(evidence.get("test_exit")) is int

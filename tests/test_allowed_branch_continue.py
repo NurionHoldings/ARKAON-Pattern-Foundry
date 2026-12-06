@@ -324,6 +324,22 @@ class SupervisorGuardTests(unittest.TestCase):
         cls.relay = development_relay
         cls.watch = development_watch
 
+    def test_five_second_run_wait_holds_only_this_task_and_its_dependents(self):
+        tasks = [
+            {"task_id": "needs-run"},
+            {"task_id": "dependent", "dependencies": ["needs-run"]},
+            {"task_id": "independent"},
+        ]
+        for elapsed, state in ((4999, "awaiting-run"), (5000, "held-no-response"),
+                               (60000, "held-no-response"), (None, "unknown-held")):
+            with self.subTest(elapsed=elapsed):
+                result = self.control.ready_queue(tasks, local_run_waits_ms={"needs-run": elapsed})
+                self.assertEqual(result["local_run_wait"], {"needs-run": state})
+                self.assertEqual(result["ready"], ["independent"])
+                self.assertEqual(result["held"], ["dependent", "needs-run"])
+                self.assertFalse(result["execution_allowed"])
+                self.assertFalse(result["cursor_called"])
+
     def test_conditional_receive_keeps_a_full_cached_page_open_to_new_pages(self):
         watch = self.watch
         with patch.object(watch, "_COMMENTS_PER_PAGE", 2):
@@ -623,6 +639,16 @@ class SupervisorGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "outside the read-only"):
                 module.readiness_report(31)
             cli.assert_not_called()
+
+
+def load_tests(loader, tests, _pattern):
+    # Keep the fixed profile command while also exercising the existing owner journal suite.
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    with patch.object(sys, "path", [src, *sys.path]):
+        from tests import test_supervisor_activation
+
+    tests.addTests(loader.loadTestsFromModule(test_supervisor_activation))
+    return tests
 
 
 if __name__ == "__main__":

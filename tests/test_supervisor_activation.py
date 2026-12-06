@@ -21,6 +21,7 @@ from apf.supervisor_activation import (
     build_scope,
     challenge,
     console_page,
+    revocation_challenge,
     result_payload,
 )
 
@@ -56,9 +57,9 @@ class OwnerActivationTests(unittest.TestCase):
         )
         return PilotJournal(self.path, self.credential_id, key_der, self.verifier_key.public_key())
 
-    def assertion(self, *, flags=0x05, origin=ORIGIN, key=None):
+    def assertion(self, *, flags=0x05, origin=ORIGIN, key=None, proof_challenge=None):
         client = json.dumps({
-            "type": "webauthn.get", "challenge": b64(challenge(self.scope)), "origin": origin,
+            "type": "webauthn.get", "challenge": b64(proof_challenge or challenge(self.scope)), "origin": origin,
         }).encode()
         auth = sha256(RP_ID.encode()).digest() + bytes([flags]) + b"\0\0\0\1"
         signature = (key or self.owner_key).sign(auth + sha256(client).digest(),
@@ -67,9 +68,9 @@ class OwnerActivationTests(unittest.TestCase):
                 "authenticatorData": b64(auth), "signature": b64(signature)}
 
     def consume(self, task=TASKS[0], *, journal=None, head=HEAD, pid=4242,
-                started=STARTED, now=NOW):
+                started=STARTED, now=NOW, observed_scope=None):
         return (journal or self.journal).consume_before_launch(
-            task, now=now, head=head, pid=pid, started_at=started,
+            task, now=now, head=head, pid=pid, started_at=started, observed_scope=observed_scope,
         )
 
     def result(self, ordinal=1):
@@ -82,6 +83,70 @@ class OwnerActivationTests(unittest.TestCase):
     def verify_result(self, evidence, *, key=None):
         signature = (key or self.verifier_key).sign(result_payload(evidence))
         self.journal.record_verified_result(evidence["ordinal"], evidence=evidence, signature=signature)
+
+    def scoped_authority(self, tasks=TASKS):
+        self.scope = build_scope(
+            model=MODELS[0], head=HEAD, pid=4242, started_at=STARTED,
+            expires_at=(NOW + timedelta(minutes=10)).isoformat(),
+            paths=("src/apf/development_control.py",), task_digests=tasks,
+            intent_digest="1" * 64, operations=("RUN_INCLUDED_CYCLE",),
+        )
+        self.journal.approve(self.scope, self.assertion(), now=NOW)
+        return {
+            "repository": self.scope["repository"], "branch": self.scope["branch"],
+            "model": MODELS[0], "fast": False,
+            "paths": ["src/apf/development_control.py"], "intent_digest": "1" * 64,
+            "budget": {"mode": "included-only", "day_krw": 10000, "month_krw": 30000, "target_krw": 2000},
+            "operation": "RUN_INCLUDED_CYCLE", "worktree_clean": True,
+        }
+
+    def test_scoped_consent_rejects_mismatches_and_resumes_only_from_verified_head(self):
+        context = self.scoped_authority()
+        for edit in (
+            {"repository": "other/repository"}, {"branch": "main"}, {"model": MODELS[1]},
+            {"operation": "WATCHER_REPLACE"}, {"intent_digest": "2" * 64},
+            {"paths": []}, {"budget": {}}, {"worktree_clean": False},
+        ):
+            with self.subTest(edit=edit), self.assertRaisesRegex(ActivationDenied, "observed work"):
+                self.consume(observed_scope={**context, **edit})
+        self.assertEqual(self.journal.counts(), (0, 0))
+        self.assertEqual(self.consume(observed_scope=context), 1)
+        with self.assertRaisesRegex(ActivationDenied, "result base"):
+            self.verify_result(self.result())
+        self.verify_result({**self.result(), "base_sha": HEAD})
+        reopened = self.open_journal()
+        with self.assertRaisesRegex(ActivationDenied, "checkpoint"):
+            self.consume(TASKS[1], journal=reopened, observed_scope=context)
+        self.assertEqual(self.consume(TASKS[1], journal=reopened, head="d" * 40, observed_scope=context), 2)
+        with self.assertRaisesRegex(ActivationDenied, "incomplete"):
+            self.verify_result({**self.result(2), "base_sha": "d" * 40})
+        self.verify_result({**self.result(2), "base_sha": "d" * 40, "result_sha": "e" * 40})
+        self.assertEqual(reopened.counts(), (2, 2))
+
+    def test_revocation_requires_its_own_signed_challenge_and_survives_restart(self):
+        context = self.scoped_authority()
+        self.assertEqual(self.consume(observed_scope=context), 1)
+        digest = challenge(self.scope).hex()
+        revocation = self.assertion(proof_challenge=revocation_challenge(self.scope))
+        with self.assertRaisesRegex(ActivationDenied, "revocation scope"):
+            self.journal.revoke("0" * 64, revocation, now=NOW)
+        with self.assertRaisesRegex(ActivationDenied, "authentication"):
+            self.journal.revoke(digest, self.assertion(), now=NOW)
+        self.journal.revoke(digest, revocation, now=NOW)
+        self.verify_result({**self.result(), "base_sha": HEAD})
+        reopened = self.open_journal()
+        with self.assertRaisesRegex(ActivationDenied, "revoked"):
+            self.consume(TASKS[1], journal=reopened, head="d" * 40, observed_scope=context)
+        with self.assertRaisesRegex(ActivationDenied, "cannot be reset"):
+            reopened.approve(self.scope, self.assertion(), now=NOW)
+        self.assertEqual(reopened.counts(), (1, 1))
+
+    def test_scoped_consent_cannot_expand_a_single_signed_attempt(self):
+        context = self.scoped_authority(TASKS[:1])
+        self.assertEqual(self.consume(observed_scope=context), 1)
+        self.verify_result({**self.result(), "base_sha": HEAD})
+        with self.assertRaisesRegex(ActivationDenied, "signed attempt limit"):
+            self.consume(TASKS[1], head="d" * 40, observed_scope=context)
 
     def test_hash_without_verified_owner_does_not_create_approval(self):
         for fixture in ({}, self.assertion(flags=0x01), self.assertion(origin="http://localhost"),

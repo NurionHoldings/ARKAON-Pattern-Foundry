@@ -372,16 +372,26 @@ def publish_then_record(queue: dict, action: dict, *, publish, record) -> dict:
     return {"recorded": True, "duplicate": False, "reply_id": reply_id, "reconciled": False, "publish_count": 1, "cursor_called": False, "execution_allowed": False}
 
 
-def ready_queue(tasks: list[dict]) -> dict:
+RUN_APPROVAL_WAIT_MS = 5000
+
+
+def ready_queue(tasks: list[dict], *, local_run_waits_ms: dict[str, int] | None = None) -> dict:
     """Independent work stays ready. Only successors of a blocked task are held. A cycle is not a ready queue."""
     nodes: dict[str, dict] = {}
+    run_wait = {}
     for task in tasks:
         task_id = str(task.get("task_id") or "").strip()
         if not task_id or task_id in nodes:
             return {"accepted": False, "reason": "task id is required", "ready": [], "held": [], "waiting": [], "cycle": [], "cursor_called": False, "execution_allowed": False}
+        if local_run_waits_ms is not None and task_id in local_run_waits_ms:
+            elapsed = local_run_waits_ms[task_id]
+            if type(elapsed) is not int or elapsed < 0:
+                run_wait[task_id] = "unknown-held"
+            else:
+                run_wait[task_id] = "awaiting-run" if elapsed < RUN_APPROVAL_WAIT_MS else "held-no-response"
         nodes[task_id] = {
             "dependencies": [str(item).strip() for item in task.get("dependencies") or [] if str(item).strip()],
-            "blocked": bool(task.get("blocked")),
+            "blocked": bool(task.get("blocked")) or task_id in run_wait,
             "complete": bool(task.get("complete") or task.get("verified")),
         }
     visiting: set[str] = set()
@@ -426,7 +436,10 @@ def ready_queue(tasks: list[dict]) -> dict:
             waiting.append(task_id)
         else:
             ready.append(task_id)
-    return {"accepted": True, "reason": "", "ready": sorted(ready), "held": sorted(held), "waiting": sorted(waiting), "cycle": [], "cursor_called": False, "execution_allowed": False}
+    result = {"accepted": True, "reason": "", "ready": sorted(ready), "held": sorted(held), "waiting": sorted(waiting), "cycle": [], "cursor_called": False, "execution_allowed": False}
+    if local_run_waits_ms is not None:
+        result["local_run_wait"] = run_wait
+    return result
 
 
 def separate_heartbeat(*, heartbeat_at: str, evidence_at: str, now: datetime, poll_seconds: int = 300, waiting: bool = False, watcher_alive: bool | None = True, query_ok: bool = True) -> dict:
