@@ -493,6 +493,100 @@ def isolated_state(path: Path, live_path: Path) -> None:
         raise RuntimeError("the live watcher state is reserved until cutover approval")
 
 
+def replacement_authorization(*, replace_flag: bool, approval: dict | None) -> dict:
+    """A command flag does not approve replacement. Both the flag and an operator record are required."""
+    record = approval or {}
+    approved = (
+        record.get("approved") is True
+        and bool(record.get("task_id"))
+        and record.get("expected_pid") is not None
+        and bool(record.get("expected_sha"))
+    )
+    allowed = bool(replace_flag) and approved
+    if replace_flag and not approved:
+        reason = "replace flag is not operator approval"
+    elif approved and not replace_flag:
+        reason = "operator approval does not select the live directory by itself"
+    elif not allowed:
+        reason = "live replacement is not approved"
+    else:
+        reason = "operator approval and replace flag are both present"
+    return {
+        "replace_flag": bool(replace_flag),
+        "operator_approved": approved,
+        "live_replacement_allowed": allowed,
+        "expected_pid": record.get("expected_pid"),
+        "expected_sha": str(record.get("expected_sha") or ""),
+        "reason": reason,
+        "activation_performed": False,
+        "cursor_called": False,
+    }
+
+
+def publish_allowed(*, fixture: bool, requested: bool) -> bool:
+    """A fixture run cannot post to GitHub, even when publishing was requested."""
+    if fixture:
+        return False
+    return bool(requested)
+
+
+def compare_git_identity(*, head_sha: str, expected_sha: str, committed: dict, worktree: dict) -> dict:
+    """The executed SHA is the Git object id. A caller-supplied label is not that id."""
+    names = sorted(set(committed) | set(worktree))
+    mismatched = [path for path in names if committed.get(path) != worktree.get(path)]
+    return {
+        "head_sha": head_sha,
+        "expected_sha": expected_sha,
+        "sha_matches": bool(expected_sha) and head_sha == expected_sha,
+        "files_match_head": bool(committed) and not mismatched,
+        "mismatched": mismatched,
+        "activation_performed": False,
+    }
+
+
+def read_worktree_identity(repo: Path, expected_sha: str, paths: list[str]) -> dict:
+    """Hash the checked-out files against HEAD. This does not start or stop a process."""
+    head = _git(repo, ["rev-parse", "HEAD"])
+    committed = {rel: _git(repo, ["rev-parse", f"HEAD:{rel}"]) for rel in paths}
+    worktree = {rel: _git(repo, ["hash-object", "--", rel]) for rel in paths}
+    return compare_git_identity(head_sha=head, expected_sha=expected_sha, committed=committed, worktree=worktree)
+
+
+def _git(repo: Path, args: list[str]) -> str:
+    completed = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True)
+    return completed.stdout.strip()
+
+
+def confirm_backup_hash(queue_path: Path, backup_path: Path) -> dict:
+    source = queue_path.read_bytes() if queue_path.is_file() else b""
+    copy = backup_path.read_bytes() if backup_path.is_file() else b""
+    source_hash = sha256(source).hexdigest()
+    copy_hash = sha256(copy).hexdigest()
+    return {
+        "bytes": len(source),
+        "queue_sha256": source_hash,
+        "backup_sha256": copy_hash,
+        "matches": source == copy and bool(source),
+        "activation_performed": False,
+    }
+
+
+def confirm_watcher_identity(record: dict, *, expected_pid: int) -> dict:
+    """Record the running watcher. This does not stop it."""
+    pid = int(record.get("pid") or 0)
+    started = str(record.get("started_at") or "")
+    path = str(record.get("path") or "")
+    return {
+        "pid": pid,
+        "started_at": started,
+        "path": path,
+        "pid_matches": pid == int(expected_pid) and pid > 0,
+        "same_process": pid == int(expected_pid) and bool(started) and bool(path),
+        "stopped": False,
+        "activation_performed": False,
+    }
+
+
 def recover_queue(backup: dict, current: dict) -> dict:
     """Keep records written after the backup. Recovery does not drop the newer queue."""
     from apf.development_relay import empty_queue

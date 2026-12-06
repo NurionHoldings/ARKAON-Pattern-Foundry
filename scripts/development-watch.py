@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from apf.development_control import isolated_state  # noqa: E402
+from apf.development_control import isolated_state, publish_allowed, replacement_authorization  # noqa: E402
 from apf.development_relay import _process_alive, locked_update  # noqa: E402
 from apf.development_watch import claim_single_instance, plan_watch, release_single_instance  # noqa: E402
 
@@ -29,10 +29,27 @@ def state_dir(argv: list[str]) -> Path:
     resolved = Path(configured).resolve()
     if resolved.name == "state" and "ARKAON-Image-AI" in resolved.parts:
         raise RuntimeError("watcher cannot use the live image state")
-    if "--replace-live" not in argv:
-        isolated_state(resolved, _live_state())
+    live = _live_state()
+    if "--fixture" in argv and resolved == live:
+        raise RuntimeError("a fixture cannot use the live watcher state")
+    if resolved == live:
+        decision = replacement_authorization(replace_flag="--replace-live" in argv, approval=_approval(argv))
+        if not decision["live_replacement_allowed"]:
+            raise RuntimeError(decision["reason"])
+    else:
+        isolated_state(resolved, live)
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def _approval(argv: list[str]) -> dict | None:
+    if "--approval" not in argv:
+        return None
+    path = Path(argv[argv.index("--approval") + 1])
+    if not path.is_file():
+        return None
+    document = json.loads(path.read_text(encoding="utf-8"))
+    return document if isinstance(document, dict) else None
 
 
 def _live_state() -> Path:
@@ -84,7 +101,9 @@ def publish(comment: str) -> int:
 
 def poll(root: Path, *, comments: list[dict] | None = None, publish_enabled: bool = True, code_sha: str = "") -> list[str]:
     queue_path = root / "queue.json"
-    if comments is None:
+    if comments is not None:
+        publish_enabled = False
+    else:
         comments = fetch_comments()
     pending: list[dict] = []
 
@@ -166,13 +185,13 @@ def main() -> None:
         return
     try:
         once = "--once" in sys.argv
-        publish_enabled = "--no-publish" not in sys.argv
         code_sha = ""
         if "--code-sha" in sys.argv:
             code_sha = sys.argv[sys.argv.index("--code-sha") + 1]
         fixture = None
         if "--fixture" in sys.argv:
             fixture = json.loads(Path(sys.argv[sys.argv.index("--fixture") + 1]).read_text(encoding="utf-8"))
+        publish_enabled = publish_allowed(fixture=fixture is not None, requested="--no-publish" not in sys.argv)
         if not publish_enabled and fixture is None:
             raise RuntimeError("an isolated watcher requires a local fixture")
         while not (root / "stop").exists():

@@ -18,9 +18,14 @@ from apf.development_control import (
     linux_trial_plan,
     mock_handoff,
     observe_processes,
+    compare_git_identity,
+    confirm_backup_hash,
+    confirm_watcher_identity,
     prepare_cutover,
     prepare_replacement,
+    publish_allowed,
     recover_queue,
+    replacement_authorization,
     single_task_handoff_plan,
     status_document,
     watcher_code_version,
@@ -261,6 +266,40 @@ class DevelopmentControlTests(unittest.TestCase):
             self.assertIn("grant-1", restored["used_approvals"])
             self.assertEqual(restored["retries"][0]["attempt"], 1)
             self.assertEqual((trial / "queue.json").read_text(encoding="utf-8").count("7450000407") > 0, True)
+
+    def test_replace_flag_is_not_approval_and_fixture_cannot_publish(self):
+        flagged = replacement_authorization(replace_flag=True, approval=None)
+        self.assertFalse(flagged["operator_approved"])
+        self.assertFalse(flagged["live_replacement_allowed"])
+        self.assertEqual(flagged["reason"], "replace flag is not operator approval")
+        approved = replacement_authorization(replace_flag=False, approval={"approved": True, "task_id": "ARKAON-CONTROLLER-ACTIVATION-V1", "expected_pid": 22348, "expected_sha": "d8ada8da2724bd58ff344b02f0ee299648971096"})
+        self.assertTrue(approved["operator_approved"])
+        self.assertFalse(approved["live_replacement_allowed"])
+        both = replacement_authorization(replace_flag=True, approval={"approved": True, "task_id": "ARKAON-CONTROLLER-ACTIVATION-V1", "expected_pid": 22348, "expected_sha": "d8ada8da2724bd58ff344b02f0ee299648971096"})
+        self.assertTrue(both["live_replacement_allowed"])
+        self.assertFalse(both["activation_performed"])
+        self.assertFalse(publish_allowed(fixture=True, requested=True))
+        self.assertTrue(publish_allowed(fixture=False, requested=True))
+        identity = compare_git_identity(head_sha="aaa", expected_sha="bbb", committed={"a.py": "1"}, worktree={"a.py": "2"})
+        self.assertFalse(identity["sha_matches"])
+        self.assertFalse(identity["files_match_head"])
+        queue = empty_queue()
+        queue["waiting_comments"] = [7449939558]
+        self.assertFalse(guard_repeat(queue, 7449939558)["post"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "queue.json"
+            source.write_bytes(b'{"kept":true}')
+            backup = root / "backup.json"
+            backup.write_bytes(source.read_bytes())
+            checked = confirm_backup_hash(source, backup)
+            self.assertTrue(checked["matches"])
+            backup.write_bytes(b"{}")
+            self.assertFalse(confirm_backup_hash(source, backup)["matches"])
+        watcher = confirm_watcher_identity({"pid": 22348, "started_at": "2026-12-05T02:46:42+00:00", "path": "C:\\Python\\python.exe"}, expected_pid=22348)
+        self.assertTrue(watcher["same_process"])
+        self.assertFalse(watcher["stopped"])
+        self.assertFalse(confirm_watcher_identity({"pid": 1, "started_at": "2026-12-05T02:46:42+00:00", "path": "python.exe"}, expected_pid=22348)["pid_matches"])
 
 
 if __name__ == "__main__":
