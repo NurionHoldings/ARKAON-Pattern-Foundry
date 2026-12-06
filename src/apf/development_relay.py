@@ -48,6 +48,8 @@ def empty_queue() -> dict:
         "unprocessed": [],
         "verified_results": [],
         "bridge_pending": [],
+        "posted_replies": [],
+        "approval_bindings": [],
     }
 
 

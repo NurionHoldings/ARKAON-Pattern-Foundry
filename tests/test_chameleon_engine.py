@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apf.chameleon_engine import ORIGIN, ChameleonError, rehearse, render_isolated, snapshot, vary
+from apf.chameleon_engine import ORIGIN, SECOND_SOURCE, ChameleonError, publish_isolated, rehearse, render_isolated, snapshot, vary
 
 
 class ChameleonEngineTests(unittest.TestCase):
@@ -45,7 +45,19 @@ class ChameleonEngineTests(unittest.TestCase):
             self.assertIn("@media (max-width: 700px)", page)
             self.assertIn("@media (min-width: 960px)", page)
             self.assertIn("시험 상품", page)
+            self.assertIn("시험 본문", page)
+            self.assertIn("안내", page)
             self.assertIn("https://example.com/item", page)
+            escaped_dir = root / "escaped"
+            escaped_dir.mkdir()
+            escaped = render_isolated(escaped_dir, "<main data-brand=\"arkaon\"><h1>A &amp; B</h1><p>본문</p><a href=\"https://example.com/item\">링크 &lt;문구&gt;</a></main>")
+            self.assertTrue(escaped["content_preserved"])
+            self.assertIsNone(escaped["design_score"])
+            self.assertIsNotNone(escaped["design_observation"])
+            escaped_page = (escaped_dir / "variant-day.html").read_text(encoding="utf-8")
+            self.assertIn("A &amp; B", escaped_page)
+            self.assertIn("링크 &lt;문구&gt;", escaped_page)
+            self.assertNotIn("<script", escaped_page)
             (root / "variant-day.html").write_text("OLD", encoding="utf-8")
             failed_again = render_isolated(root, ORIGIN + "<script>")
             self.assertTrue(failed_again["rolled_back"])
@@ -55,6 +67,31 @@ class ChameleonEngineTests(unittest.TestCase):
             self.assertFalse(held["content_preserved"])
             self.assertIsNone(held["design_score"])
             self.assertEqual((root / "variant-day.html").read_text(encoding="utf-8"), "OLD")
+
+    def test_publish_uses_a_temporary_directory_and_keeps_existing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "one"
+            published = publish_isolated(ORIGIN, first)
+            self.assertTrue(published["published"])
+            self.assertTrue(published["staging_removed"])
+            self.assertTrue(published["content_preserved"])
+            self.assertIsNone(published["design_score"])
+            day = (first / "variant-day.html").read_text(encoding="utf-8")
+            self.assertIn("시험 본문", day)
+            self.assertIn("안내", day)
+            (first / "variant-day.html").write_text("OLD", encoding="utf-8")
+            blocked = publish_isolated(SECOND_SOURCE, first)
+            self.assertFalse(blocked["published"])
+            self.assertEqual((first / "variant-day.html").read_text(encoding="utf-8"), "OLD")
+            second = publish_isolated(SECOND_SOURCE, root / "two")
+            self.assertTrue(second["published"])
+            page = (root / "two" / "variant-wide.html").read_text(encoding="utf-8")
+            self.assertIn("시험 안내문", page)
+            self.assertIn("두 번째 본문", page)
+            self.assertIn("자세히 보기", page)
+            self.assertIn("https://example.org/notice", page)
+            self.assertIsNone(second["design_score"])
 
 
 if __name__ == "__main__":

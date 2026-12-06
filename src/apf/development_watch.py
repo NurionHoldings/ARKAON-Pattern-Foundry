@@ -78,7 +78,7 @@ def plan_watch(comments: list[dict], queue: dict, approvals: list[dict], now: da
             continue
         source = _source_id(queue, task)
         task["source_comment_id"] = source
-        found = _returned_comment(comments, task_id, source, "blocked")
+        found = _returned_comment(comments, task_id, source, "blocked", queue)
         if found is not None:
             task["reported"] = True
             task["result_comment_id"] = found
@@ -103,7 +103,7 @@ def plan_watch(comments: list[dict], queue: dict, approvals: list[dict], now: da
         block = _request_block(str(comment.get("body") or ""))
         if block is None:
             continue
-        found = _returned_comment(comments, str(block.get("task_id")), comment_id, "waiting")
+        found = _returned_comment(comments, str(block.get("task_id")), comment_id, "waiting", queue)
         if found is not None:
             waiting.add(comment_id)
             continue
@@ -169,14 +169,21 @@ def _source_id(queue: dict, task: dict) -> int:
     return 0
 
 
-def _returned_comment(comments: list[dict], task_id: str, source_comment_id: int, execution: str) -> int | None:
-    needed = {
-        f"task_id: {task_id}",
-        f"source_comment_id: {source_comment_id}",
-        f"execution: {execution}",
-        "cursor_called: false",
+def _returned_comment(comments: list[dict], task_id: str, source_comment_id: int, execution: str, queue: dict) -> int | None:
+    """A copied status sentence is not our reply. The local ledger must name the registered comment id."""
+    kind = "blocked" if execution == "blocked" else "waiting"
+    registered = {
+        int(item["reply_id"])
+        for item in queue.get("posted_replies") or []
+        if item.get("task_id") == task_id
+        and int(item.get("source_comment_id") or -1) == int(source_comment_id)
+        and item.get("kind") == kind
     }
     for comment in comments:
-        if needed <= set(str(comment.get("body") or "").splitlines()):
-            return int(comment["id"])
+        try:
+            comment_id = int(comment["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if comment_id in registered:
+            return comment_id
     return None

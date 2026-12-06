@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from apf.collaboration_bridge import register_posted_reply
 from apf.development_executor import ACCOUNT_EVIDENCE, CURSOR_PROBE
 from apf.development_relay import bind_approval, empty_queue, load_grants, load_queue, save_grants
 from apf.development_watch import (
@@ -102,6 +103,7 @@ class DevelopmentWatchTests(unittest.TestCase):
         self.assertEqual(queue["seen_comments"], [])
         self.assertEqual(queue["waiting_comments"], [])
         returned = {"id": 12, "author": "NurionHoldings", "body": actions[0]["body"]}
+        register_posted_reply(queue, reply_id=12, source_comment_id=11, task_id="ledger-011-receive-probe", kind="waiting")
         again = plan_watch([old, fresh, returned], queue, [], NOW)
         self.assertEqual(again, [])
         self.assertEqual(queue["waiting_comments"], [11])
@@ -115,6 +117,13 @@ class DevelopmentWatchTests(unittest.TestCase):
         self.assertEqual(first[0]["kind"], "blocked")
         self.assertFalse(queue["tasks"]["ledger-005"].get("reported"))
         returned = {"id": 80, "author": "NurionHoldings", "body": first[0]["body"]}
+        register_posted_reply(
+            queue,
+            reply_id=80,
+            source_comment_id=first[0]["source_comment_id"],
+            task_id="ledger-005",
+            kind="blocked",
+        )
         second = plan_watch([comment, returned], queue, [granted], NOW)
         self.assertEqual(second, [])
         self.assertTrue(queue["tasks"]["ledger-005"]["reported"])
