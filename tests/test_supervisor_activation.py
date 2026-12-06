@@ -1,16 +1,21 @@
 import base64
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
+from unittest.mock import Mock, patch
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
 from apf.development_control import exchange_watcher, included_usage_gate
+from apf import cli_readiness_probe, development_executor
 from apf.supervisor_activation import (
     MODELS,
     ORIGIN,
@@ -148,6 +153,74 @@ class OwnerActivationTests(unittest.TestCase):
         with self.assertRaisesRegex(ActivationDenied, "signed attempt limit"):
             self.consume(TASKS[1], head="d" * 40, observed_scope=context)
 
+    def test_no_protected_host_fails_before_process_or_consumption(self):
+        with patch.object(development_executor.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(development_executor.DispatchBlocked, "protected Windows"):
+                development_executor.dispatch_local_task("ASV-LOCAL-FIXTURE")
+            launch.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_local_bridge_commits_attempt_before_subprocess_and_outbox_after_independent_proof(self):
+        root = self.path.parent / "isolated"
+        workspace = root / "worktree"
+        workspace.mkdir(parents=True)
+        task_id = "ASV-LOCAL-FIXTURE"
+        secret = "sample data must not be forwarded as process arguments"
+        raw = json.dumps({"task_id": task_id, "intent_digest": "1" * 64, "instructions": secret}).encode()
+        (workspace / ".asv-local-task.json").write_bytes(raw)
+        digest = sha256(raw).hexdigest()
+        context = self.scoped_authority((digest, TASKS[1]))
+        host = development_executor._PreparedLaunch(
+            workspace.resolve(), root.resolve(), self.journal, HEAD, 4242, STARTED, context, Mock(),
+        )
+
+        def fake_spawn(argv, **kwargs):
+            self.assertEqual(self.journal.counts(), (1, 0))
+            self.assertEqual(argv[2:-1], [
+                "--print", "--sandbox", "enabled", "--model", MODELS[0], "--workspace",
+                str(workspace.resolve()), "--",
+            ])
+            self.assertNotIn(secret, " ".join(argv))
+            self.assertEqual(kwargs["cwd"], workspace.resolve())
+            self.assertIs(kwargs["shell"], False)
+            self.assertEqual([kwargs[key] for key in ("stdin", "stdout", "stderr")], [subprocess.DEVNULL] * 3)
+            return Mock(wait=Mock(return_value=0))
+
+        with (
+            patch.object(development_executor, "_protected_launch_host", return_value=host),
+            patch.object(development_executor, "datetime", Mock(now=Mock(return_value=NOW))),
+            patch.object(cli_readiness_probe, "_installed_bundle", return_value=(Path("node"), Path("index.js"))),
+            patch.object(development_executor.subprocess, "Popen", side_effect=fake_spawn) as launch,
+        ):
+            receipt = development_executor.dispatch_local_task(task_id)
+        launch.assert_called_once()
+        self.assertEqual(receipt["status"], "exited")
+        self.assertIsNone(receipt["actual_cost_krw"])
+        self.assertEqual(self.journal.verified_agent_outbox(), [])
+        evidence = {**self.result(), "base_sha": HEAD, "task": digest}
+        with self.assertRaisesRegex(ActivationDenied, "adapter receipt"):
+            self.verify_result(evidence)
+        evidence["process_receipt_sha256"] = receipt["process_receipt_sha256"]
+        self.verify_result(evidence)
+        reply = self.open_journal().verified_agent_outbox()
+        self.assertEqual([row["ordinal"] for row in reply], [1])
+        self.assertEqual(reply[0]["task_digest"], digest)
+        self.assertNotIn(secret, json.dumps(reply))
+
+    def test_failed_adapter_attempt_cannot_be_verified_or_retried(self):
+        context = self.scoped_authority()
+        self.journal.consume_before_launch(TASKS[0], head=HEAD, pid=4242, started_at=STARTED, now=NOW,
+                                           observed_scope=context, require_process_receipt=True)
+        receipt = self.journal.record_process_receipt(
+            1, {"status": "timeout", "exit_code": 1, "elapsed_ms": 600000, "spawned": True},
+        )
+        with self.assertRaisesRegex(ActivationDenied, "adapter receipt"):
+            self.verify_result({**self.result(), "base_sha": HEAD, "process_receipt_sha256": receipt})
+        with self.assertRaisesRegex(ActivationDenied, "prior attempt"):
+            self.consume(TASKS[1], journal=self.open_journal(), observed_scope=context)
+        self.assertEqual(self.journal.counts(), (1, 0))
+        self.assertEqual(self.journal.verified_agent_outbox(), [])
+
     def test_hash_without_verified_owner_does_not_create_approval(self):
         for fixture in ({}, self.assertion(flags=0x01), self.assertion(origin="http://localhost"),
                         self.assertion(key=ec.generate_private_key(ec.SECP256R1()))):
@@ -230,6 +303,42 @@ class OwnerActivationTests(unittest.TestCase):
 
 
 class IncludedPoolAndRecoveryTests(unittest.TestCase):
+    def test_subprocess_runner_collects_only_status_and_exit_for_a_real_non_cursor_process(self):
+        terminate = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            result = development_executor._run_cursor_process(
+                [sys.executable, "-c", "print('not for the receipt'); raise SystemExit(7)"],
+                Path(directory), development_executor.os.environ.copy(), terminate_tree=terminate,
+                cancel=Event(),
+            )
+        self.assertEqual(set(result), {"status", "exit_code", "elapsed_ms", "spawned"})
+        self.assertEqual((result["status"], result["exit_code"]), ("exit-error", 7))
+        self.assertTrue(result["spawned"])
+        terminate.assert_not_called()
+
+    def test_subprocess_cancel_and_timeout_request_host_tree_cleanup(self):
+        for cancel_during_spawn in (True, False):
+            with self.subTest(cancel=cancel_during_spawn):
+                cancel = Event()
+                process = Mock(wait=Mock(return_value=1))
+                terminate = Mock()
+
+                def fake_spawn(*_args, **_kwargs):
+                    if cancel_during_spawn:
+                        cancel.set()
+                    return process
+
+                with (
+                    patch.object(development_executor.subprocess, "Popen", side_effect=fake_spawn),
+                    patch.object(development_executor, "_EXECUTION_TIMEOUT_SECONDS", 0),
+                ):
+                    result = development_executor._run_cursor_process(
+                        ["placeholder"], Path("."), {}, terminate_tree=terminate, cancel=cancel,
+                    )
+                terminate.assert_called_once_with(process)
+                self.assertEqual(result["status"], "cancelled" if cancel_during_spawn else "timeout")
+                process.wait.assert_called_once_with(timeout=5)
+
     def test_gpt62_uses_only_other_models_and_never_switches_model(self):
         conditions = {
             "approval_mode": "allowlist", "on_demand_enabled": False, "usage_confirmed": True,

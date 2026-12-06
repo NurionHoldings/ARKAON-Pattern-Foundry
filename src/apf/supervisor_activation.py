@@ -191,6 +191,9 @@ class PilotJournal:
             db.execute("CREATE TABLE IF NOT EXISTS revocation "
                        "(request TEXT PRIMARY KEY REFERENCES approval(request), scope_digest TEXT NOT NULL, "
                        "revoked_at TEXT NOT NULL, assertion BLOB NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS process_receipt "
+                       "(request TEXT, ordinal INTEGER, outcome BLOB, PRIMARY KEY(request, ordinal), "
+                       "FOREIGN KEY(request, ordinal) REFERENCES attempt(request, ordinal))")
             return db
         except Exception:
             db.close()
@@ -227,7 +230,8 @@ class PilotJournal:
             db.commit()
 
     def consume_before_launch(self, task_digest: str, *, head: str, pid: int, started_at: str,
-                              now: datetime, observed_scope: dict | None = None) -> int:
+                              now: datetime, observed_scope: dict | None = None,
+                              require_process_receipt: bool = False) -> int:
         """Charge one attempt before dispatch. A crash or failure never refunds a slot."""
         with closing(self._open()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -240,6 +244,8 @@ class PilotJournal:
             scope, assertion = map(json.loads, row)
             verify_owner(scope, assertion, credential_id=self.credential_id,
                          public_key_der=self.public_key_der, now=now)
+            if require_process_receipt and scope["version"] != 2:
+                raise ActivationDenied("the launch adapter requires scoped authority")
             rows = db.execute("SELECT evidence FROM attempt WHERE request = ? ORDER BY ordinal",
                               (REQUEST_ID,)).fetchall()
             if len(rows) >= scope["max_attempts"]:
@@ -247,6 +253,11 @@ class PilotJournal:
                                        else "signed attempt limit already consumed")
             if rows and rows[-1][0] is None:
                 raise ActivationDenied("prior attempt failed or is unverified; no automatic retry")
+            if require_process_receipt and rows and not db.execute(
+                "SELECT 1 FROM process_receipt WHERE request = ? AND ordinal = ? AND outcome IS NOT NULL",
+                (REQUEST_ID, len(rows)),
+            ).fetchone():
+                raise ActivationDenied("prior checkpoint has no adapter receipt")
             expected_head = scope["head"]
             if scope["version"] == 2:
                 expected_scope = {key: scope[key] for key in
@@ -262,8 +273,38 @@ class PilotJournal:
                 raise ActivationDenied("task not next in signed scope")
             ordinal = len(rows) + 1
             db.execute("INSERT INTO attempt VALUES (?, ?, ?, NULL)", (REQUEST_ID, ordinal, task_digest))
+            if require_process_receipt:
+                db.execute("INSERT INTO process_receipt VALUES (?, ?, NULL)", (REQUEST_ID, ordinal))
             db.commit()
             return ordinal
+
+    def record_process_receipt(self, ordinal: int, outcome: dict) -> str:
+        """Store only bounded process metadata for an already consumed adapter attempt."""
+        status = outcome.get("status")
+        code = outcome.get("exit_code")
+        spawned = outcome.get("spawned")
+        if (
+            type(ordinal) is not int or not 1 <= ordinal <= MAX_ATTEMPTS
+            or set(outcome) != {"status", "exit_code", "elapsed_ms", "spawned"}
+            or status not in {"exited", "exit-error", "cancelled", "timeout",
+                              "launch-error", "cleanup-unverified"}
+            or (code is not None and type(code) is not int)
+            or type(outcome.get("elapsed_ms")) is not int or outcome["elapsed_ms"] < 0
+            or type(spawned) is not bool
+            or (status == "exited" and (code != 0 or not spawned))
+            or (status == "exit-error" and (code in {None, 0} or not spawned))
+            or (status == "launch-error" and (spawned or code is not None))
+        ):
+            raise ActivationDenied("invalid process receipt")
+        payload = _json(outcome)
+        with closing(self._open()) as db:
+            written = db.execute(
+                "UPDATE process_receipt SET outcome = ? WHERE request = ? AND ordinal = ? AND outcome IS NULL",
+                (payload, REQUEST_ID, ordinal),
+            )
+            if written.rowcount != 1:
+                raise ActivationDenied("no open adapter attempt")
+        return sha256(payload).hexdigest()
 
     def _verify_result_signature(self, evidence: dict, signature: bytes) -> None:
         from cryptography.exceptions import InvalidSignature
@@ -306,6 +347,14 @@ class PilotJournal:
             # Validate the immutable approval even if result collection starts after expiry.
             verify_owner(scope, assertion, credential_id=self.credential_id,
                          public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
+            process = db.execute(
+                "SELECT outcome FROM process_receipt WHERE request = ? AND ordinal = ?", (REQUEST_ID, ordinal),
+            ).fetchone()
+            if process is not None and (
+                process[0] is None or json.loads(process[0])["status"] != "exited"
+                or evidence.get("process_receipt_sha256") != sha256(process[0]).hexdigest()
+            ):
+                raise ActivationDenied("verified result does not match a successful adapter receipt")
             expected_base = scope["head"]
             if scope["version"] == 2:
                 if ordinal == 2:
@@ -337,6 +386,23 @@ class PilotJournal:
             if result.rowcount != 1:
                 raise ActivationDenied("no unverified attempt")
             db.commit()
+
+    def verified_agent_outbox(self) -> list[dict]:
+        """Restart-safe outbox view; delivery/acknowledgement remain on the trusted side."""
+        with closing(self._open()) as db:
+            rows = db.execute(
+                "SELECT ordinal, task, evidence FROM attempt JOIN process_receipt USING(request, ordinal) "
+                "WHERE request = ? AND outcome IS NOT NULL AND evidence IS NOT NULL ORDER BY ordinal",
+                (REQUEST_ID,),
+            ).fetchall()
+        return [
+            {"ordinal": ordinal, "task_digest": task, **{
+                key: json.loads(evidence)["report"][key]
+                for key in ("result_sha", "test_log_sha256", "provider_event_sha256",
+                            "additional_cost_krw", "process_receipt_sha256")
+            }}
+            for ordinal, task, evidence in rows
+        ]
 
     def counts(self) -> tuple[int, int]:
         with closing(self._open()) as db:
