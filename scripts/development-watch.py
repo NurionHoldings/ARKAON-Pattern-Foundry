@@ -21,6 +21,7 @@ from apf.development_control import (  # noqa: E402
     publish_allowed,
     read_worktree_identity,
     require_live_entry,
+    run_cutover,
     execution_module_paths,
 )
 from apf.development_relay import _process_alive, locked_update  # noqa: E402
@@ -186,7 +187,24 @@ def wait_for_stop(root: Path, seconds: int) -> bool:
     return (root / "stop").exists()
 
 
+def _refuse_stop(_pid: int) -> None:
+    raise RuntimeError("stop was called")
+
+
 def main() -> None:
+    if "--cutover" in sys.argv:
+        outcome = run_cutover(
+            queue_path=Path("unused"),
+            backup={},
+            observed={"pid": 22348, "started_at": ""},
+            expected_pid=22348,
+            expected_started_at="",
+            operator={"operator_authenticated": True, "digest": "0" * 64},
+            stop=_refuse_stop,
+            start=_refuse_stop,
+            health=lambda _pid: False,
+        )
+        raise RuntimeError(outcome["reason"])
     root = state_dir(sys.argv)
     if (root / "stop").exists():
         print("stopped", flush=True)

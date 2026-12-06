@@ -21,8 +21,10 @@ from apf.development_control import (
     linux_trial_plan,
     mock_handoff,
     observe_processes,
+    activation_scope_digest,
     begin_delivery,
     bind_activation_approval,
+    controller_capabilities,
     compare_git_identity,
     confirm_backup_hash,
     confirm_watcher_identity,
@@ -30,6 +32,7 @@ from apf.development_control import (
     execution_module_paths,
     live_entry_decision,
     load_fixture_document,
+    lookup_owner_approval,
     load_grant_document,
     note_publish_failure,
     prepare_cutover,
@@ -38,6 +41,7 @@ from apf.development_control import (
     recover_queue,
     replacement_authorization,
     require_live_entry,
+    run_cutover,
     screen_activation_grant,
     single_task_handoff_plan,
     status_document,
@@ -337,7 +341,10 @@ class DevelopmentControlTests(unittest.TestCase):
         observed = {"pid": 22348, "started_at": started}
         common = {"replace_flag": True, "grants": [grant], "used": [], "observed": observed, "identity": identity, "now": now, "task_id": grant["task_id"]}
         allowed = screen_activation_grant(**common)
-        self.assertTrue(allowed["live_replacement_allowed"])
+        self.assertTrue(allowed["payload_sha256_matches"])
+        self.assertFalse(allowed["operator_authenticated"])
+        self.assertFalse(allowed["live_replacement_allowed"])
+        self.assertEqual(allowed["reason"], "sha256 match is not operator authentication")
         self.assertFalse(allowed["activation_performed"])
         reused_pid = screen_activation_grant(**{**common, "observed": {"pid": 22348, "started_at": "2026-12-06T03:00:00+00:00"}})
         self.assertEqual(reused_pid["reason"], "watcher identity changed")
@@ -431,8 +438,112 @@ class DevelopmentControlTests(unittest.TestCase):
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("approval is not in the local store", refused.stderr)
             self.assertFalse(marker.exists())
+            cutover = subprocess.run(
+                [sys.executable, str(script), "--cutover", "--state", str(live)],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(cutover.returncode, 0)
+            self.assertIn("the live watcher is reserved", cutover.stderr)
+            self.assertFalse(marker.exists())
         self.assertEqual((live / "watcher.pid").read_bytes(), pid_before)
         self.assertEqual((live / "queue.json").read_bytes(), queue_before)
+
+    def test_owner_ledger_cutover_is_isolated_from_a_matching_hash(self):
+        from apf.development_relay import empty_queue, load_queue, locked_update, save_queue
+        from apf.self_improvement_execution import parse_approval_receipt, record_approval
+
+        started = "2026-12-06T00:00:00+00:00"
+        sha = "c00e5d37f766da7fb6f5f98eb73a8d9baa4e2f48"
+        scope = activation_scope_digest(task_id="CONTROLLER-CUTOVER-FINAL-V3", expected_pid=4242, expected_started_at=started, expected_sha=sha)
+        source = "a" * 40
+        receipt_document = {
+            "schema_version": "apf.owner-approval-receipt/1.0",
+            "state": "OWNER_APPROVED",
+            "request_id": "CONTROLLER-CUTOVER-FINAL-V3",
+            "scope_digest": scope,
+            "approver": "operator",
+            "approved_at": "2026-12-06T03:40:00+00:00",
+            "allowed_paths": ["scripts/development-watch.py"],
+            "allowed_operations": ["RUN_TESTS"],
+        }
+        hashed = bind_activation_approval(
+            task_id="CONTROLLER-CUTOVER-FINAL-V3", comment_id=7450898731, body="state: APPROVED\n",
+            repository="NurionHoldings/ARKAON-Pattern-Foundry", branch="feat/image-quality-guard",
+            expires_at="2026-12-06T04:00:00+00:00", expected_pid=4242, expected_started_at=started, expected_sha=sha,
+        )
+        forged = screen_activation_grant(
+            replace_flag=True, grants=[hashed], used=[], observed={"pid": 4242, "started_at": started},
+            identity={"head_sha": sha, "sha_matches": True, "files_match_head": True},
+            now=datetime(2026, 12, 6, 3, 40, tzinfo=timezone.utc), task_id=hashed["task_id"],
+        )
+        self.assertTrue(forged["payload_sha256_matches"])
+        self.assertFalse(forged["operator_authenticated"])
+        self.assertEqual(lookup_owner_approval({"schema_version": "arkaon.development-grants/1", "approvals": [hashed]}, receipt_document, source_commit_sha=source, expected_request_id="CONTROLLER-CUTOVER-FINAL-V3", expected_scope_digest=scope)["reason"], "approval is not in the owner ledger")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ledger_path = root / "owner-approvals.json"
+            receipt = parse_approval_receipt(receipt_document, source_commit_sha=source)
+            record_approval(ledger_path=ledger_path, receipt=receipt, expected_request_id=receipt.request_id, expected_scope_digest=scope)
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+            operator = lookup_owner_approval(ledger, receipt_document, source_commit_sha=source, expected_request_id=receipt.request_id, expected_scope_digest=scope)
+            self.assertTrue(operator["operator_authenticated"])
+            tampered = json.loads(json.dumps(ledger))
+            tampered["entries"][0]["approver"] = "forged"
+            self.assertEqual(lookup_owner_approval(tampered, receipt_document, source_commit_sha=source, expected_request_id=receipt.request_id, expected_scope_digest=scope)["reason"], "approval changed")
+            queue_path = root / "queue.json"
+            backup = empty_queue()
+            save_queue(queue_path, backup)
+            observed = {"pid": 4242, "started_at": started}
+            stops = []
+
+            def stop(pid):
+                stops.append(pid)
+                nested = run_cutover(queue_path=queue_path, backup=backup, observed=observed, expected_pid=4242, expected_started_at=started, operator=operator, stop=lambda _pid: stops.append("nested"), start=lambda: 1, health=lambda _pid: True)
+                self.assertEqual(nested["reason"], "approval already reserved")
+                self.assertNotIn("nested", stops)
+
+            def start():
+                def add(queue):
+                    queue["waiting_comments"] = sorted(set(queue.get("waiting_comments") or []) | {8800000099})
+                locked_update(queue_path, add)
+                return 5151
+
+            confirmed = run_cutover(queue_path=queue_path, backup=backup, observed=observed, expected_pid=4242, expected_started_at=started, operator=operator, stop=stop, start=start, health=lambda pid: pid == 5151)
+            self.assertTrue(confirmed["approval_consumed"])
+            self.assertFalse(confirmed["activation_performed"])
+            self.assertEqual(stops, [4242])
+            self.assertIn(operator["digest"], load_queue(queue_path)["used_approvals"])
+            self.assertIn(8800000099, load_queue(queue_path)["waiting_comments"])
+            reused = run_cutover(queue_path=queue_path, backup=backup, observed=observed, expected_pid=4242, expected_started_at=started, operator=operator, stop=lambda _pid: stops.append("reused"), start=lambda: 1, health=lambda _pid: True)
+            self.assertEqual(reused["reason"], "approval already used")
+            self.assertNotIn("reused", stops)
+            reserved = run_cutover(queue_path=queue_path, backup={}, observed={"pid": 22348, "started_at": started}, expected_pid=22348, expected_started_at=started, operator=operator, stop=lambda _pid: stops.append("live"), start=lambda: 1, health=lambda _pid: True)
+            self.assertEqual(reserved["reason"], "the live watcher is reserved")
+            self.assertNotIn("live", stops)
+            failed_path = root / "failed.json"
+            failed_backup = empty_queue()
+            save_queue(failed_path, failed_backup)
+
+            def fail_start():
+                def add(queue):
+                    queue["waiting_comments"] = [8800000100]
+                locked_update(failed_path, add)
+                return 6161
+
+            failed = run_cutover(queue_path=failed_path, backup=failed_backup, observed=observed, expected_pid=4242, expected_started_at=started, operator=operator, stop=lambda _pid: None, start=fail_start, health=lambda _pid: False)
+            self.assertTrue(failed["recovered"])
+            self.assertFalse(failed["approval_consumed"])
+            restored = load_queue(failed_path)
+            self.assertIn(8800000100, restored["waiting_comments"])
+            self.assertNotIn(operator["digest"], restored["used_approvals"])
+            self.assertEqual(restored["approval_reservations"], [])
+        capabilities = controller_capabilities(blocked="권한 통제")
+        self.assertEqual(len(capabilities), 12)
+        self.assertEqual(sum(item["continues"] for item in capabilities), 11)
+        self.assertTrue(all(item["evidence_is_not_a_claimed_state"] for item in capabilities))
 
 
 if __name__ == "__main__":

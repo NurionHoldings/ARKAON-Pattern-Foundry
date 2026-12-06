@@ -509,6 +509,8 @@ def _denied(reason: str, *, replace_flag: bool) -> dict:
         "expected_sha": "",
         "digest": "",
         "reason": reason,
+        "payload_sha256_matches": False,
+        "operator_authenticated": False,
         "activation_performed": False,
         "cursor_called": False,
     }
@@ -567,22 +569,47 @@ def screen_activation_grant(*, replace_flag: bool, grants: list[dict], used: lis
         return _denied("imported code does not match HEAD", replace_flag=replace_flag)
     if not identity.get("sha_matches") or identity.get("head_sha") != payload["expected_sha"]:
         return _denied("code identity does not match", replace_flag=replace_flag)
-    if not replace_flag:
-        denied = _denied("operator approval does not select the live directory by itself", replace_flag=False)
-        denied["operator_approved"] = True
-        denied["digest"] = digest
-        return denied
-    return {
-        "replace_flag": True,
-        "operator_approved": True,
-        "live_replacement_allowed": True,
-        "expected_pid": payload["expected_pid"],
-        "expected_sha": payload["expected_sha"],
-        "digest": digest,
-        "reason": "operator approval and replace flag are both present",
-        "activation_performed": False,
-        "cursor_called": False,
+    matched_hash = _denied("sha256 match is not operator authentication", replace_flag=replace_flag)
+    matched_hash["payload_sha256_matches"] = True
+    matched_hash["digest"] = digest
+    matched_hash["expected_pid"] = payload["expected_pid"]
+    matched_hash["expected_sha"] = payload["expected_sha"]
+    return matched_hash
+
+
+def activation_scope_digest(*, task_id: str, expected_pid: int, expected_started_at: str, expected_sha: str) -> str:
+    payload = {
+        "task_id": str(task_id),
+        "expected_pid": int(expected_pid),
+        "expected_started_at": str(expected_started_at),
+        "expected_sha": str(expected_sha),
     }
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def lookup_owner_approval(ledger: object, receipt_document: dict, *, source_commit_sha: str, expected_request_id: str, expected_scope_digest: str) -> dict:
+    """A self-hashed grants file is not this lookup. The owner ledger must contain the receipt."""
+    from apf.self_improvement_execution import ApprovalExecutionError, parse_approval_receipt
+
+    if not isinstance(ledger, dict) or ledger.get("schema_version") != "apf.owner-approval-ledger/1.0":
+        return _denied("approval is not in the owner ledger", replace_flag=False)
+    try:
+        receipt = parse_approval_receipt(receipt_document, source_commit_sha=source_commit_sha)
+    except ApprovalExecutionError:
+        return _denied("approval is not in the owner ledger", replace_flag=False)
+    if receipt.request_id != expected_request_id or receipt.scope_digest != expected_scope_digest:
+        return _denied("approval scope does not match", replace_flag=False)
+    digest = receipt.digest()
+    found = next((item for item in ledger.get("entries") or [] if isinstance(item, dict) and item.get("receipt_digest") == digest and item.get("request_id") == receipt.request_id), None)
+    if found is None:
+        return _denied("approval is not in the owner ledger", replace_flag=False)
+    canonical = receipt.canonical_document()
+    if any(found.get(key) != value for key, value in canonical.items()):
+        return _denied("approval changed", replace_flag=False)
+    decision = _denied("owner ledger authenticated", replace_flag=False)
+    decision["operator_authenticated"] = True
+    decision["digest"] = digest
+    return decision
 
 
 def consume_activation(queue: dict, digest: str) -> None:
@@ -590,6 +617,125 @@ def consume_activation(queue: dict, digest: str) -> None:
     if digest in {str(item) for item in queue.get("used_approvals") or []}:
         raise RuntimeError("approval already used")
     queue.setdefault("used_approvals", []).append(digest)
+
+
+LIVE_WATCHER_PID = 22348
+
+
+def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid: int, expected_started_at: str, operator: dict, stop, start, health, live_path: Path | None = None, state_path: Path | None = None) -> dict:
+    """Reserve, stop, start, confirm, or restore. The live watcher pid is refused before any of those steps."""
+    from apf.development_relay import RelayError, load_queue, locked_update, save_queue
+
+    outcome = {
+        "activation_performed": False,
+        "stopped": False,
+        "started": False,
+        "approval_consumed": False,
+        "recovered": False,
+        "cursor_called": False,
+        "execution_allowed": False,
+        "payload_sha256_matches": bool(operator.get("payload_sha256_matches")),
+        "operator_authenticated": bool(operator.get("operator_authenticated")),
+        "reason": "",
+    }
+    if int(observed.get("pid") or 0) == LIVE_WATCHER_PID:
+        outcome["reason"] = "the live watcher is reserved"
+        return outcome
+    if live_path is not None and state_path is not None and Path(state_path).resolve() == Path(live_path).resolve():
+        outcome["reason"] = "the live watcher state is reserved"
+        return outcome
+    if not operator.get("operator_authenticated"):
+        outcome["reason"] = str(operator.get("reason") or "sha256 match is not operator authentication")
+        return outcome
+    if int(observed.get("pid") or -1) != int(expected_pid) or str(observed.get("started_at") or "") != str(expected_started_at):
+        outcome["reason"] = "watcher identity changed"
+        return outcome
+    digest = str(operator.get("digest") or "")
+    if len(digest) != 64:
+        outcome["reason"] = "approval is not in the owner ledger"
+        return outcome
+
+    def reserve(queue: dict) -> None:
+        used = {str(item) for item in queue.get("used_approvals") or []}
+        reservations = list(queue.get("approval_reservations") or [])
+        if digest in used:
+            raise RelayError("approval already used")
+        if any(isinstance(item, dict) and item.get("digest") == digest and item.get("state") == "reserved" for item in reservations):
+            raise RelayError("approval already reserved")
+        reservations.append({"digest": digest, "state": "reserved"})
+        queue["approval_reservations"] = reservations
+
+    try:
+        locked_update(queue_path, reserve)
+    except RelayError as error:
+        outcome["reason"] = str(error)
+        return outcome
+    try:
+        stop(int(expected_pid))
+        outcome["stopped"] = True
+        new_pid = int(start())
+        outcome["started"] = True
+        outcome["new_pid"] = new_pid
+        if not health(new_pid):
+            raise RuntimeError("new watcher failed")
+
+        def confirm(queue: dict) -> None:
+            consume_activation(queue, digest)
+            queue["approval_reservations"] = [
+                item for item in queue.get("approval_reservations") or []
+                if not (isinstance(item, dict) and item.get("digest") == digest)
+            ]
+
+        locked_update(queue_path, confirm)
+        outcome["approval_consumed"] = True
+        outcome["reason"] = "isolated cutover confirmed"
+        return outcome
+    except Exception:
+        current = load_queue(queue_path)
+        restored = recover_queue(backup, current)
+        restored["approval_reservations"] = [
+            item for item in restored.get("approval_reservations") or []
+            if not (isinstance(item, dict) and item.get("digest") == digest)
+        ]
+        restored["used_approvals"] = [item for item in restored.get("used_approvals") or [] if str(item) != digest]
+        save_queue(queue_path, restored)
+        outcome["recovered"] = True
+        outcome["approval_consumed"] = False
+        outcome["reason"] = "new watcher failed and the queue was restored"
+        return outcome
+
+
+def controller_capabilities(*, blocked: str = "") -> list[dict]:
+    """Twelve control functions. A blocked function does not remove the others."""
+    rows = [
+        ("상태 인식", "observe_processes, read_process_records, watcher_code_version", "실행 중 프로세스의 메모리 모듈은 읽지 않는다", "src/apf/development_control.py", "Win32 process query", "query failure stays process-query-failed", "keep the last observation"),
+        ("교신", "plan_watch, publish, guard_repeat", "운영 프로세스는 수신 전용 구코드다", "scripts/development-watch.py", "GitHub issue 191", "fixture null cannot fetch", "leave waiting_comments unchanged when publish fails"),
+        ("공정 관리", "empty_queue open_work, collaboration_bridge", "일곱 공정은 이름만 유지되고 구현이 끝나지 않았다", "src/apf/development_relay.py", "queue schema", "open_work survives load", "recover_queue unions current records"),
+        ("작업 배정", "plan_watch, development_executor.run_task", "Cursor 배정은 호출 금지를 유지한다", "src/apf/development_watch.py", "receive-only queue", "cursor_called stays false", "do not drop unprocessed rows"),
+        ("판단", "judge_case, plan_cycle, evaluate_judgments", "판단 정확도는 검증된 성과가 아니다", "src/apf/collaboration_bridge.py", "experience store", "fixed cases stay hold or prevent", "do not apply a judgment as execution"),
+        ("정체 감지", "watch_timeline, analyze_stall", "정체는 마지막 기록 시각이며 프로세스 종료와 구분된다", "src/apf/development_control.py", "queue mtime and poll interval", "stale write is watcher-stall", "do not restart from a stall classification"),
+        ("복구", "recover_queue, locked_update, prepare_restart", "복구 절차는 격리 시험에서만 실행한다", "src/apf/development_control.py", "backup bytes", "new records survive a failed cutover", "union backup with records written after it"),
+        ("권한 통제", "lookup_owner_approval, run_cutover, claim_single_instance", "SHA256 일치는 운영자 인증이 아니다", "src/apf/self_improvement_execution.py", "owner approval ledger", "forged grants and reuse are refused", "release the reservation without consuming it"),
+        ("비용 통제", "agent_readiness, CURSOR_PROBE", "billing_block_verified는 false다", "src/apf/development_executor.py", "local policy", "additional_cost_usd stays 0", "do not launch a paid call"),
+        ("성과 검증", "self_review, verified_results", "design_score와 AUDIT_PASS 문장은 완료가 아니다", "src/apf/collaboration_bridge.py", "git commit evidence", "verified_state requires evidence", "keep claimed_state separate from verified_state"),
+        ("경험 학습", "record_experience, reuse_lesson, learning_report", "학습 정확도는 unverified다", "src/apf/collaboration_engine.py", "experience DNA fields", "reuse changes only the defined cases", "do not treat a lesson as an approval"),
+        ("통합 관제", "assemble_control, status_document, control_parties", "관제 화면은 조회이고 실행 버튼이 없다", "src/apf/development_control.py", "the eleven functions above", "secrets render as redacted", "stop only the temporary page server"),
+    ]
+    return [
+        {
+            "name": name,
+            "existing": existing,
+            "gap": gap,
+            "files": files,
+            "dependencies": dependencies,
+            "test": test,
+            "recovery": recovery,
+            "blocked": name == blocked,
+            "continues": name != blocked,
+            "evidence_is_not_a_claimed_state": True,
+        }
+        for name, existing, gap, files, dependencies, test, recovery in rows
+    ]
 
 
 def execution_module_paths(repo: Path) -> list[str]:
@@ -796,7 +942,7 @@ def recover_queue(backup: dict, current: dict) -> dict:
 
     merged = empty_queue()
     merged.update(current or {})
-    for key in ("waiting_comments", "used_approvals", "seen_comments", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings"):
+    for key in ("waiting_comments", "used_approvals", "seen_comments", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings", "approval_reservations"):
         merged[key] = _union(backup.get(key), (current or {}).get(key))
     preserved = dict(backup.get("preserved_fields") or {})
     preserved.update((current or {}).get("preserved_fields") or {})

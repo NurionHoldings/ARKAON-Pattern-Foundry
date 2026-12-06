@@ -63,6 +63,7 @@ def empty_queue() -> dict:
         ],
         "preserved_fields": {},
         "publish_suppressed": False,
+        "approval_reservations": [],
     }
 
 
