@@ -17,7 +17,12 @@ ALLOWED_BRANCHES = {
     "NurionHoldings/ARKAON-Promotion-Engine": frozenset({"feat/promotion-network-v4"}),
     "NurionHoldings/topgunkorea": frozenset(),
 }
-KEYS = frozenset({"state", "task_id", "repository", "cursor_auto_execute", "branch", "role"})
+KEYS = frozenset({
+    "state", "task_id", "repository", "cursor_auto_execute", "branch", "role",
+    "source_comment_id", "base_sha", "objective", "allowed_scope", "dependencies",
+    "acceptance_criteria", "test_plan", "rollback_plan", "approval_status",
+    "budget_limit", "deduplication_key",
+})
 
 
 class RelayError(ValueError):
@@ -36,6 +41,10 @@ def empty_queue() -> dict:
         "watermark": 0,
         "watermark_set": False,
         "stopped": False,
+        "bridge_queue": [],
+        "bridge_seen": [],
+        "bridge_watermark_set": False,
+        "unverified": [],
     }
 
 

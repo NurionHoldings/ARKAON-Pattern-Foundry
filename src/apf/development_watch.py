@@ -5,6 +5,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from apf.collaboration_bridge import observe_bridge
 from apf.development_executor import CURSOR_PROBE
 from apf.development_relay import grant, ingest, parse_blocks
 
@@ -114,6 +115,7 @@ def plan_watch(comments: list[dict], queue: dict, approvals: list[dict], now: da
             "body": waiting_comment(block, comment_id),
         })
     queue["waiting_comments"] = sorted(waiting)
+    actions.extend(observe_bridge(comments, queue))
     queue["outbox"] = actions
     return actions
 
