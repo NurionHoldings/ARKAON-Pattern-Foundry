@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import json
 import subprocess
+import sys
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -493,34 +494,236 @@ def isolated_state(path: Path, live_path: Path) -> None:
         raise RuntimeError("the live watcher state is reserved until cutover approval")
 
 
-def replacement_authorization(*, replace_flag: bool, approval: dict | None) -> dict:
-    """A command flag does not approve replacement. Both the flag and an operator record are required."""
-    record = approval or {}
-    approved = (
-        record.get("approved") is True
-        and bool(record.get("task_id"))
-        and record.get("expected_pid") is not None
-        and bool(record.get("expected_sha"))
-    )
-    allowed = bool(replace_flag) and approved
-    if replace_flag and not approved:
-        reason = "replace flag is not operator approval"
-    elif approved and not replace_flag:
-        reason = "operator approval does not select the live directory by itself"
-    elif not allowed:
-        reason = "live replacement is not approved"
-    else:
-        reason = "operator approval and replace flag are both present"
+_ACTIVATION_FIELDS = (
+    "task_id", "comment_id", "body_sha256", "repository", "branch", "expires_at",
+    "expected_pid", "expected_started_at", "expected_sha",
+)
+
+
+def _denied(reason: str, *, replace_flag: bool) -> dict:
     return {
         "replace_flag": bool(replace_flag),
-        "operator_approved": approved,
-        "live_replacement_allowed": allowed,
-        "expected_pid": record.get("expected_pid"),
-        "expected_sha": str(record.get("expected_sha") or ""),
+        "operator_approved": False,
+        "live_replacement_allowed": False,
+        "expected_pid": None,
+        "expected_sha": "",
+        "digest": "",
         "reason": reason,
         "activation_performed": False,
         "cursor_called": False,
     }
+
+
+def bind_activation_approval(*, task_id: str, comment_id: int, body: str, repository: str, branch: str, expires_at: str, expected_pid: int, expected_started_at: str, expected_sha: str) -> dict:
+    """Bind one activation grant. The digest covers the process and the code, not only a role label."""
+    payload = {
+        "task_id": str(task_id),
+        "comment_id": int(comment_id),
+        "body_sha256": sha256(str(body).encode("utf-8")).hexdigest(),
+        "repository": repository,
+        "branch": branch,
+        "expires_at": expires_at,
+        "expected_pid": int(expected_pid),
+        "expected_started_at": str(expected_started_at),
+        "expected_sha": str(expected_sha),
+    }
+    payload["digest"] = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return payload
+
+
+def load_grant_document(document: object) -> list[dict]:
+    """Accept only the existing grant ledger. A free-form approval object is rejected."""
+    if not isinstance(document, dict) or document.get("schema_version") != "arkaon.development-grants/1":
+        raise RuntimeError("approval is not in the local store")
+    return [item for item in document.get("approvals") or [] if isinstance(item, dict)]
+
+
+def screen_activation_grant(*, replace_flag: bool, grants: list[dict], used: list, observed: dict, identity: dict, now: datetime, task_id: str) -> dict:
+    """Check one ledger grant against the process and the code. This does not stop a process."""
+    matched = [item for item in grants if str(item.get("task_id") or "") == str(task_id)]
+    if len(matched) != 1:
+        reason = "replace flag is not operator approval" if replace_flag and not grants else "approval is not in the local store"
+        if not replace_flag and not grants:
+            reason = "live replacement is not approved"
+        return _denied(reason, replace_flag=replace_flag)
+    approval = matched[0]
+    try:
+        payload = {key: approval[key] for key in _ACTIVATION_FIELDS}
+        payload["comment_id"] = int(payload["comment_id"])
+        payload["expected_pid"] = int(payload["expected_pid"])
+    except (KeyError, TypeError, ValueError):
+        return _denied("approval is not in the local store", replace_flag=replace_flag)
+    digest = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    if approval.get("digest") != digest or len(str(approval.get("digest") or "")) != 64:
+        return _denied("approval changed", replace_flag=replace_flag)
+    if digest in {str(item) for item in used}:
+        return _denied("approval already used", replace_flag=replace_flag)
+    expires = datetime.fromisoformat(str(payload["expires_at"]))
+    if expires.tzinfo is None or expires <= now:
+        return _denied("approval expired", replace_flag=replace_flag)
+    if int(observed.get("pid") or -1) != payload["expected_pid"] or str(observed.get("started_at") or "") != str(payload["expected_started_at"]):
+        return _denied("watcher identity changed", replace_flag=replace_flag)
+    if not identity.get("files_match_head"):
+        return _denied("imported code does not match HEAD", replace_flag=replace_flag)
+    if not identity.get("sha_matches") or identity.get("head_sha") != payload["expected_sha"]:
+        return _denied("code identity does not match", replace_flag=replace_flag)
+    if not replace_flag:
+        denied = _denied("operator approval does not select the live directory by itself", replace_flag=False)
+        denied["operator_approved"] = True
+        denied["digest"] = digest
+        return denied
+    return {
+        "replace_flag": True,
+        "operator_approved": True,
+        "live_replacement_allowed": True,
+        "expected_pid": payload["expected_pid"],
+        "expected_sha": payload["expected_sha"],
+        "digest": digest,
+        "reason": "operator approval and replace flag are both present",
+        "activation_performed": False,
+        "cursor_called": False,
+    }
+
+
+def consume_activation(queue: dict, digest: str) -> None:
+    """Record one use. A second use of the same digest is rejected."""
+    if digest in {str(item) for item in queue.get("used_approvals") or []}:
+        raise RuntimeError("approval already used")
+    queue.setdefault("used_approvals", []).append(digest)
+
+
+def execution_module_paths(repo: Path) -> list[str]:
+    """The watcher script and every imported apf module are the code that would run."""
+    root = repo.resolve()
+    paths = []
+    script = root / "scripts" / "development-watch.py"
+    if script.is_file():
+        paths.append("scripts/development-watch.py")
+    for module in list(sys.modules.values()):
+        file = getattr(module, "__file__", None)
+        if not file:
+            continue
+        resolved = Path(file).resolve()
+        try:
+            relative = resolved.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if relative.startswith("src/apf/") and relative.endswith(".py"):
+            paths.append(relative)
+    return sorted(set(paths))
+
+
+def live_entry_decision(argv: list[str], repo: Path, *, now: datetime | None = None, identity: dict | None = None, observed: dict | None = None, grants: list[dict] | None = None, used: list | None = None) -> dict:
+    """Decide whether the live directory may be opened. A failed check returns before that directory is used."""
+    replace_flag = "--replace-live" in argv
+    moment = now or datetime.now(timezone.utc)
+    if grants is None:
+        try:
+            grants = _grants_from_argv(argv)
+        except RuntimeError as error:
+            return _denied(str(error), replace_flag=replace_flag)
+    if not grants:
+        reason = "replace flag is not operator approval" if replace_flag else "live replacement is not approved"
+        return _denied(reason, replace_flag=replace_flag)
+    task_id = str(grants[0].get("task_id") or "") if len(grants) == 1 else ""
+    expected = str(grants[0].get("expected_sha") or "") if len(grants) == 1 else ""
+    checked = identity if identity is not None else read_worktree_identity(repo, expected, execution_module_paths(repo))
+    if not checked.get("files_match_head"):
+        return _denied("imported code does not match HEAD", replace_flag=replace_flag)
+    supplied = ""
+    if "--code-sha" in argv:
+        supplied = str(argv[argv.index("--code-sha") + 1])
+    if supplied and supplied != checked.get("head_sha"):
+        return _denied("supplied code sha does not match HEAD", replace_flag=replace_flag)
+    watcher = observed if observed is not None else _observed_watcher()
+    if watcher is None:
+        return _denied("process-query-failed", replace_flag=replace_flag)
+    return screen_activation_grant(
+        replace_flag=replace_flag,
+        grants=grants,
+        used=list(used or []),
+        observed=watcher,
+        identity=checked,
+        now=moment,
+        task_id=task_id,
+    )
+
+
+def _grants_from_argv(argv: list[str]) -> list[dict]:
+    flag = "--grants" if "--grants" in argv else ("--approval" if "--approval" in argv else "")
+    if not flag:
+        return []
+    path = Path(argv[argv.index(flag) + 1])
+    if not path.is_file():
+        return []
+    return load_grant_document(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _observed_watcher() -> dict | None:
+    query = read_process_records()
+    if not query.get("ok"):
+        return None
+    rows = [
+        row for row in query.get("records") or []
+        if str(row.get("path") or "").lower().endswith("python.exe")
+        and "development-watch.py" in str(row.get("command") or "")
+        and "--state" in str(row.get("command") or "")
+    ]
+    if len(rows) != 1:
+        return {"pid": 0, "started_at": ""}
+    return {"pid": int(rows[0]["pid"]), "started_at": str(rows[0]["started_at"])}
+
+
+def require_live_entry(decision: dict, directory: Path) -> dict:
+    """Create the live directory only after the gate allows it."""
+    if not decision.get("live_replacement_allowed"):
+        raise RuntimeError(str(decision.get("reason") or "live replacement is not approved"))
+    directory.mkdir(parents=True, exist_ok=True)
+    return decision
+
+
+def load_fixture_document(document: object) -> list:
+    """A fixture must be a comment list. Null is not permission to contact GitHub."""
+    if not isinstance(document, list):
+        raise RuntimeError("a fixture cannot fall back to GitHub")
+    return document
+
+
+def begin_delivery(queue: dict, action: dict, *, already_posted: bool) -> dict:
+    """Count a retry only when an earlier publish failure exists. The first attempt is not a retry."""
+    source = int(action.get("source_comment_id") or 0)
+    if already_posted:
+        return {"attempt": False, "reason": "already answered", "retry": False}
+    failures = [
+        item for item in queue.get("failures") or []
+        if int(item.get("comment_id") or -1) == source and item.get("reason") == "publish failed"
+    ]
+    if failures:
+        queue.setdefault("retries", []).append({"source_comment_id": source, "attempt": len(failures)})
+    return {"attempt": True, "reason": "publish", "retry": bool(failures)}
+
+
+def note_publish_failure(queue: dict, action: dict) -> None:
+    queue.setdefault("failures", []).append({
+        "comment_id": int(action.get("source_comment_id") or 0),
+        "reason": "publish failed",
+    })
+
+
+def replacement_authorization(*, replace_flag: bool, approval: dict | None, observed: dict | None = None, identity: dict | None = None, now: datetime | None = None, used: list | None = None) -> dict:
+    """A command flag or a free-form JSON file is not an operator grant."""
+    if not isinstance(approval, dict) or "digest" not in approval:
+        reason = "replace flag is not operator approval" if replace_flag else "approval is not in the local store"
+        return _denied(reason, replace_flag=replace_flag)
+    return screen_activation_grant(
+        replace_flag=replace_flag,
+        grants=[approval],
+        used=list(used or []),
+        observed=observed or {},
+        identity=identity or {},
+        now=now or datetime.now(timezone.utc),
+        task_id=str(approval.get("task_id") or ""),
+    )
 
 
 def publish_allowed(*, fixture: bool, requested: bool) -> bool:

@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -18,14 +21,24 @@ from apf.development_control import (
     linux_trial_plan,
     mock_handoff,
     observe_processes,
+    begin_delivery,
+    bind_activation_approval,
     compare_git_identity,
     confirm_backup_hash,
     confirm_watcher_identity,
+    consume_activation,
+    execution_module_paths,
+    live_entry_decision,
+    load_fixture_document,
+    load_grant_document,
+    note_publish_failure,
     prepare_cutover,
     prepare_replacement,
     publish_allowed,
     recover_queue,
     replacement_authorization,
+    require_live_entry,
+    screen_activation_grant,
     single_task_handoff_plan,
     status_document,
     watcher_code_version,
@@ -272,12 +285,15 @@ class DevelopmentControlTests(unittest.TestCase):
         self.assertFalse(flagged["operator_approved"])
         self.assertFalse(flagged["live_replacement_allowed"])
         self.assertEqual(flagged["reason"], "replace flag is not operator approval")
-        approved = replacement_authorization(replace_flag=False, approval={"approved": True, "task_id": "ARKAON-CONTROLLER-ACTIVATION-V1", "expected_pid": 22348, "expected_sha": "d8ada8da2724bd58ff344b02f0ee299648971096"})
-        self.assertTrue(approved["operator_approved"])
-        self.assertFalse(approved["live_replacement_allowed"])
-        both = replacement_authorization(replace_flag=True, approval={"approved": True, "task_id": "ARKAON-CONTROLLER-ACTIVATION-V1", "expected_pid": 22348, "expected_sha": "d8ada8da2724bd58ff344b02f0ee299648971096"})
-        self.assertTrue(both["live_replacement_allowed"])
+        forged = {"approved": True, "task_id": "ARKAON-CONTROLLER-ACTIVATION-V1", "expected_pid": 22348, "expected_sha": "d8ada8da2724bd58ff344b02f0ee299648971096"}
+        approved = replacement_authorization(replace_flag=False, approval=forged)
+        self.assertFalse(approved["operator_approved"])
+        self.assertEqual(approved["reason"], "approval is not in the local store")
+        both = replacement_authorization(replace_flag=True, approval=forged)
+        self.assertFalse(both["live_replacement_allowed"])
         self.assertFalse(both["activation_performed"])
+        with self.assertRaises(RuntimeError):
+            load_grant_document(forged)
         self.assertFalse(publish_allowed(fixture=True, requested=True))
         self.assertTrue(publish_allowed(fixture=False, requested=True))
         identity = compare_git_identity(head_sha="aaa", expected_sha="bbb", committed={"a.py": "1"}, worktree={"a.py": "2"})
@@ -300,6 +316,123 @@ class DevelopmentControlTests(unittest.TestCase):
         self.assertTrue(watcher["same_process"])
         self.assertFalse(watcher["stopped"])
         self.assertFalse(confirm_watcher_identity({"pid": 1, "started_at": "2026-12-05T02:46:42+00:00", "path": "python.exe"}, expected_pid=22348)["pid_matches"])
+
+    def test_activation_grant_rejects_expiry_reuse_identity_and_null_fixture(self):
+        now = datetime(2026, 12, 6, 3, 40, tzinfo=timezone.utc)
+        started = "2026-12-05T02:46:42.4966850Z"
+        sha = "4c1810466addce44a04ec14cdcceb2cf2a914943"
+        body = "state: APPROVED\ntask_id: CONTROLLER-ACTIVATION-GATE-V2\n"
+        grant = bind_activation_approval(
+            task_id="CONTROLLER-ACTIVATION-GATE-V2",
+            comment_id=7450752485,
+            body=body,
+            repository="NurionHoldings/ARKAON-Pattern-Foundry",
+            branch="feat/image-quality-guard",
+            expires_at="2026-12-06T04:00:00+00:00",
+            expected_pid=22348,
+            expected_started_at=started,
+            expected_sha=sha,
+        )
+        identity = {"head_sha": sha, "sha_matches": True, "files_match_head": True}
+        observed = {"pid": 22348, "started_at": started}
+        common = {"replace_flag": True, "grants": [grant], "used": [], "observed": observed, "identity": identity, "now": now, "task_id": grant["task_id"]}
+        allowed = screen_activation_grant(**common)
+        self.assertTrue(allowed["live_replacement_allowed"])
+        self.assertFalse(allowed["activation_performed"])
+        reused_pid = screen_activation_grant(**{**common, "observed": {"pid": 22348, "started_at": "2026-12-06T03:00:00+00:00"}})
+        self.assertEqual(reused_pid["reason"], "watcher identity changed")
+        other_sha = screen_activation_grant(**{**common, "identity": {"head_sha": "b" * 40, "sha_matches": False, "files_match_head": True}})
+        self.assertEqual(other_sha["reason"], "code identity does not match")
+        dirty = screen_activation_grant(**{**common, "identity": {"head_sha": sha, "sha_matches": True, "files_match_head": False, "mismatched": ["src/apf/development_watch.py"]}})
+        self.assertEqual(dirty["reason"], "imported code does not match HEAD")
+        expired = bind_activation_approval(
+            task_id=grant["task_id"], comment_id=7450752485, body=body,
+            repository=grant["repository"], branch=grant["branch"], expires_at="2026-12-06T03:00:00+00:00",
+            expected_pid=22348, expected_started_at=started, expected_sha=sha,
+        )
+        self.assertEqual(screen_activation_grant(**{**common, "grants": [expired]})["reason"], "approval expired")
+        queue = empty_queue()
+        consume_activation(queue, allowed["digest"])
+        self.assertEqual(screen_activation_grant(**{**common, "used": queue["used_approvals"]})["reason"], "approval already used")
+        with self.assertRaises(RuntimeError):
+            consume_activation(queue, allowed["digest"])
+        with self.assertRaises(RuntimeError):
+            load_fixture_document(None)
+        self.assertEqual(load_fixture_document([]), [])
+        action = {"task_id": "CONTROLLER-ACTIVATION-GATE-V2", "source_comment_id": 8800000003}
+        first = begin_delivery(queue, action, already_posted=False)
+        self.assertFalse(first["retry"])
+        note_publish_failure(queue, action)
+        self.assertEqual(len(queue["failures"]), 1)
+        self.assertNotIn(8800000003, queue["waiting_comments"])
+        second = begin_delivery(queue, action, already_posted=False)
+        self.assertTrue(second["retry"])
+        self.assertEqual(len(queue["retries"]), 1)
+        queue["waiting_comments"] = [8800000003]
+        answered = begin_delivery(queue, action, already_posted=True)
+        self.assertFalse(answered["attempt"])
+        self.assertEqual(len(queue["retries"]), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            blocked = live_entry_decision(
+                ["--replace-live", "--state", str(root / "live")],
+                root,
+                now=now,
+                identity={"head_sha": sha, "sha_matches": False, "files_match_head": False},
+                observed=observed,
+                grants=[grant],
+                used=[],
+            )
+            target = root / "live"
+            with self.assertRaises(RuntimeError):
+                require_live_entry(blocked, target)
+            self.assertFalse(target.exists())
+        modules = execution_module_paths(Path(__file__).resolve().parents[1])
+        self.assertIn("scripts/development-watch.py", modules)
+        self.assertIn("src/apf/development_control.py", modules)
+
+    def test_fixture_null_and_forged_grant_do_not_touch_the_live_watcher(self):
+        repo = Path(__file__).resolve().parents[1]
+        script = repo / "scripts" / "development-watch.py"
+        live = Path(os.environ["LOCALAPPDATA"]) / "ARKAON" / "development-watch-receive"
+        pid_before = (live / "watcher.pid").read_bytes()
+        queue_before = (live / "queue.json").read_bytes()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "gh-called.txt"
+            fake = root / "gh.cmd"
+            fake.write_text(f'@echo called>"{marker}"\r\nexit /b 1\r\n', encoding="ascii")
+            fixture = root / "fixture.json"
+            fixture.write_text("null", encoding="ascii")
+            state = root / "state"
+            env = os.environ.copy()
+            env["ARKAON_GH"] = str(fake)
+            env["PYTHONPATH"] = str(repo / "src")
+            env["PYTHONIOENCODING"] = "utf-8"
+            null_run = subprocess.run(
+                [sys.executable, str(script), "--state", str(state), "--once", "--fixture", str(fixture), "--poll", "300"],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(null_run.returncode, 0)
+            self.assertIn("a fixture cannot fall back to GitHub", null_run.stderr)
+            self.assertFalse(marker.exists())
+            forged = root / "approval.json"
+            forged.write_text(json.dumps({"approved": True, "task_id": "CONTROLLER-ACTIVATION-GATE-V2", "expected_pid": 22348, "expected_sha": "4c1810466addce44a04ec14cdcceb2cf2a914943"}), encoding="utf-8")
+            refused = subprocess.run(
+                [sys.executable, str(script), "--state", str(live), "--once", "--replace-live", "--approval", str(forged), "--poll", "300"],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("approval is not in the local store", refused.stderr)
+            self.assertFalse(marker.exists())
+        self.assertEqual((live / "watcher.pid").read_bytes(), pid_before)
+        self.assertEqual((live / "queue.json").read_bytes(), queue_before)
 
 
 if __name__ == "__main__":

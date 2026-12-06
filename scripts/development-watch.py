@@ -12,7 +12,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from apf.development_control import isolated_state, publish_allowed, replacement_authorization  # noqa: E402
+from apf.development_control import (  # noqa: E402
+    begin_delivery,
+    isolated_state,
+    live_entry_decision,
+    load_fixture_document,
+    note_publish_failure,
+    publish_allowed,
+    read_worktree_identity,
+    require_live_entry,
+    execution_module_paths,
+)
 from apf.development_relay import _process_alive, locked_update  # noqa: E402
 from apf.development_watch import claim_single_instance, plan_watch, release_single_instance  # noqa: E402
 
@@ -33,23 +43,12 @@ def state_dir(argv: list[str]) -> Path:
     if "--fixture" in argv and resolved == live:
         raise RuntimeError("a fixture cannot use the live watcher state")
     if resolved == live:
-        decision = replacement_authorization(replace_flag="--replace-live" in argv, approval=_approval(argv))
-        if not decision["live_replacement_allowed"]:
-            raise RuntimeError(decision["reason"])
+        decision = live_entry_decision(argv, ROOT)
+        require_live_entry(decision, resolved)
     else:
         isolated_state(resolved, live)
-    resolved.mkdir(parents=True, exist_ok=True)
+        resolved.mkdir(parents=True, exist_ok=True)
     return resolved
-
-
-def _approval(argv: list[str]) -> dict | None:
-    if "--approval" not in argv:
-        return None
-    path = Path(argv[argv.index("--approval") + 1])
-    if not path.is_file():
-        return None
-    document = json.loads(path.read_text(encoding="utf-8"))
-    return document if isinstance(document, dict) else None
 
 
 def _live_state() -> Path:
@@ -125,10 +124,23 @@ def poll(root: Path, *, comments: list[dict] | None = None, publish_enabled: boo
     published: list[str] = []
     for action in pending:
         fresh = fetch_comments()
-        if _already_returned(fresh, action):
-            _record(queue_path, action, _already_returned(fresh, action))
+        existing = _already_returned(fresh, action)
+        if existing is not None:
+            _record(queue_path, action, existing)
             continue
-        comment_id = publish(action["body"])
+
+        def mark_attempt(queue: dict, current: dict = action) -> None:
+            begin_delivery(queue, current, already_posted=False)
+
+        locked_update(queue_path, mark_attempt)
+        try:
+            comment_id = publish(action["body"])
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            def mark_failure(queue: dict, current: dict = action) -> None:
+                note_publish_failure(queue, current)
+
+            locked_update(queue_path, mark_failure)
+            continue
         _record(queue_path, action, comment_id)
         published.append(str(action["task_id"]))
     return published
@@ -185,12 +197,16 @@ def main() -> None:
         return
     try:
         once = "--once" in sys.argv
-        code_sha = ""
-        if "--code-sha" in sys.argv:
+        if root.resolve() == _live_state().resolve():
+            code_sha = read_worktree_identity(ROOT, "", execution_module_paths(ROOT))["head_sha"]
+        elif "--code-sha" in sys.argv:
             code_sha = sys.argv[sys.argv.index("--code-sha") + 1]
+        else:
+            code_sha = ""
         fixture = None
         if "--fixture" in sys.argv:
-            fixture = json.loads(Path(sys.argv[sys.argv.index("--fixture") + 1]).read_text(encoding="utf-8"))
+            document = json.loads(Path(sys.argv[sys.argv.index("--fixture") + 1]).read_text(encoding="utf-8"))
+            fixture = load_fixture_document(document)
         publish_enabled = publish_allowed(fixture=fixture is not None, requested="--no-publish" not in sys.argv)
         if not publish_enabled and fixture is None:
             raise RuntimeError("an isolated watcher requires a local fixture")
