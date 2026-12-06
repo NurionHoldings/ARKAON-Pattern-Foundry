@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from apf.collaboration_engine import POLL_SECONDS  # noqa: E402
 from apf.development_control import (  # noqa: E402
     begin_delivery,
     isolated_state,
@@ -28,6 +29,10 @@ from apf.development_relay import _process_alive, locked_update  # noqa: E402
 from apf.development_watch import claim_single_instance, plan_watch, release_single_instance  # noqa: E402
 
 ISSUE = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/191/comments"
+
+
+class GitHubReadError(RuntimeError):
+    """A receive failure may retry on the next tick without advancing the queue."""
 
 
 def state_dir(argv: list[str]) -> Path:
@@ -64,7 +69,7 @@ def tempfile_root() -> str:
 def poll_seconds(argv: list[str]) -> int:
     if "--poll" in argv:
         return max(5, int(argv[argv.index("--poll") + 1]))
-    return max(5, int(os.environ.get("ARKAON_WATCH_POLL_SECONDS") or "60"))
+    return max(5, int(os.environ.get("ARKAON_WATCH_POLL_SECONDS") or POLL_SECONDS))
 
 
 def gh_bin() -> str:
@@ -72,20 +77,31 @@ def gh_bin() -> str:
 
 
 def fetch_comments() -> list[dict]:
-    completed = subprocess.run(
-        [gh_bin(), "api", "--paginate", "--slurp", ISSUE],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
-    pages = json.loads(completed.stdout.decode("utf-8"))
-    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
-        raise ValueError("unexpected GitHub comment pagination response")
-    document = [item for page in pages for item in page]
-    return [
-        {"id": item["id"], "author": item["user"]["login"], "body": item.get("body") or ""}
-        for item in document
-    ]
+    try:
+        completed = subprocess.run(
+            [gh_bin(), "api", "--paginate", "--slurp", ISSUE],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        pages = json.loads(completed.stdout.decode("utf-8"))
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            raise ValueError("unexpected GitHub comment pagination response")
+        comments = []
+        for page in pages:
+            for item in page:
+                body = item.get("body")
+                if type(item["id"]) is not int or item["id"] <= 0 or (
+                    body is not None and not isinstance(body, str)
+                ):
+                    raise ValueError("unexpected GitHub comment shape")
+                comments.append(
+                    {"id": item["id"], "author": (item.get("user") or {}).get("login", ""),
+                     "body": body or ""}
+                )
+        return comments
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        raise GitHubReadError("GitHub comment read failed") from None
 
 
 def publish(comment: str) -> int:
@@ -187,6 +203,24 @@ def wait_for_stop(root: Path, seconds: int) -> bool:
     return (root / "stop").exists()
 
 
+def run_receive_loop(
+    root: Path, *, interval: int, once: bool, comments: list[dict] | None,
+    publish_enabled: bool, code_sha: str,
+) -> None:
+    """Receive the next request without waiting for any particular author."""
+    while not (root / "stop").exists():
+        try:
+            posted = poll(root, comments=comments, publish_enabled=publish_enabled, code_sha=code_sha)
+        except GitHubReadError:
+            if once:
+                raise
+            print("receive-deferred: GitHub comment read failed", flush=True)
+        else:
+            print("published " + ",".join(posted), flush=True)
+        if once or wait_for_stop(root, interval):
+            return
+
+
 def _refuse_stop(_pid: int) -> None:
     raise RuntimeError("stop was called")
 
@@ -228,11 +262,10 @@ def main() -> None:
         publish_enabled = publish_allowed(fixture=fixture is not None, requested="--no-publish" not in sys.argv)
         if not publish_enabled and fixture is None:
             raise RuntimeError("an isolated watcher requires a local fixture")
-        while not (root / "stop").exists():
-            posted = poll(root, comments=fixture, publish_enabled=publish_enabled, code_sha=code_sha)
-            print("published " + ",".join(posted), flush=True)
-            if once or wait_for_stop(root, poll_seconds(sys.argv)):
-                return
+        run_receive_loop(
+            root, interval=poll_seconds(sys.argv), once=once, comments=fixture,
+            publish_enabled=publish_enabled, code_sha=code_sha,
+        )
     finally:
         release_single_instance(pid_path, os.getpid())
 

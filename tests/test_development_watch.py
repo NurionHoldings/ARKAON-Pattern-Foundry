@@ -1,7 +1,11 @@
+import importlib.util
+import os
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from apf.collaboration_bridge import register_posted_reply
 from apf.development_executor import ACCOUNT_EVIDENCE, CURSOR_PROBE
@@ -34,7 +38,59 @@ def approval():
     )
 
 
+def load_watch_script():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "development-watch.py"
+    spec = importlib.util.spec_from_file_location("watch_for_test", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
 class DevelopmentWatchTests(unittest.TestCase):
+    def test_receive_schedule_defaults_to_five_minutes(self):
+        script = load_watch_script()
+        with patch.dict(os.environ, {"ARKAON_WATCH_POLL_SECONDS": ""}):
+            self.assertEqual(script.poll_seconds([]), 300)
+            self.assertEqual(script.poll_seconds(["--poll", "5"]), 5)
+
+    def test_next_task_is_received_after_a_transient_github_failure(self):
+        script = load_watch_script()
+        next_task = {
+            "id": 31,
+            "author": "other-requester",
+            "body": BODY.replace("TASK_REQUEST", "NEXT_TASK"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script.poll(root, comments=[])
+            with (
+                patch.object(script, "fetch_comments", side_effect=[
+                    script.GitHubReadError("read timed out"), [next_task],
+                ]) as fetch,
+                patch.object(script, "wait_for_stop", side_effect=[False, True]) as wait,
+                patch.object(script, "publish") as publish,
+                patch("builtins.print"),
+            ):
+                script.run_receive_loop(
+                    root, interval=300, once=False, comments=None, publish_enabled=False,
+                    code_sha="",
+                )
+            queue = load_queue(root / "queue.json")
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual([call.args for call in wait.call_args_list], [(root, 300)] * 2)
+            publish.assert_not_called()
+            self.assertEqual([item["source_comment_id"] for item in queue["outbox"]], [31])
+            self.assertIn("execution: waiting", queue["outbox"][0]["body"])
+            self.assertEqual(queue["used_approvals"], [])
+            self.assertEqual(queue["tasks"], {})
+
+    def test_a_failed_github_read_is_not_reported_as_empty_success(self):
+        script = load_watch_script()
+        expired = subprocess.TimeoutExpired(["gh"], 30, stderr=b"private diagnostics")
+        with patch.object(script.subprocess, "run", side_effect=expired):
+            with self.assertRaisesRegex(script.GitHubReadError, "^GitHub comment read failed$"):
+                script.fetch_comments()
+
     def test_only_a_persisted_grant_is_received_and_the_status_is_blocked(self):
         granted = approval()
         queue = empty_queue()
