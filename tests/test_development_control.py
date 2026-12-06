@@ -33,6 +33,7 @@ from apf.development_control import (
     compare_git_identity,
     confirm_backup_hash,
     exchange_watcher,
+    execute_included_cycles,
     confirm_watcher_identity,
     consume_activation,
     execution_module_paths,
@@ -47,7 +48,12 @@ from apf.development_control import (
     lookup_owner_approval,
     load_grant_document,
     note_publish_failure,
+    official_included_command,
+    operator_approval_page,
+    operator_next_action,
+    pilot_ledger_path,
     pilot_preflight,
+    pilot_scope_digest,
     prepare_cutover,
     prepare_replacement,
     publish_allowed,
@@ -64,6 +70,7 @@ from apf.development_control import (
     status_document,
     watcher_code_version,
     watch_timeline,
+    verify_cycle_evidence,
     wave_status,
 )
 from apf.development_relay import empty_queue
@@ -760,7 +767,7 @@ class DevelopmentControlTests(unittest.TestCase):
         self.assertFalse(stale["paid_reservation"])
         enabled = included_usage_gate(approval_mode="allowlist", on_demand_enabled=True, usage_confirmed=True, cursor_remaining_percent=27, other_remaining_percent=91, observed_at=now.isoformat(), now=now, files_match_head=True, head_sha="a" * 40, expected_sha="a" * 40)
         self.assertIn("on-demand is not confirmed off", enabled["reasons"])
-        blocked = pilot_preflight(usage=stale, ledger=None, receipt_document=None, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest="c" * 64, now=now, expires_at=None, paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=0)
+        blocked = pilot_preflight(usage=stale, ledger=None, receipt_document=None, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest="c" * 64, now=now, paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"])
         self.assertFalse(blocked["live_call_allowed"])
         self.assertFalse(blocked["live_replacement_allowed"])
         self.assertFalse(blocked["included_cycle_allowed"])
@@ -771,23 +778,24 @@ class DevelopmentControlTests(unittest.TestCase):
         self.assertEqual(stopped, [])
         self.assertFalse(refused["stopped"])
         self.assertFalse(refused["cursor_called"])
-        scope = activation_scope_digest(task_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", expected_sha="b" * 40)
+        scope = pilot_scope_digest(task_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", expected_sha="b" * 40, expires_at="2026-12-06T05:30:00+00:00", max_uses=2)
         receipt = {"schema_version": "apf.owner-approval-receipt/1.0", "state": "OWNER_APPROVED", "request_id": "ASV-LIVE-TWO-CYCLE-PILOT-V1", "scope_digest": scope, "approver": "operator", "approved_at": "2026-12-06T04:40:00+00:00", "allowed_paths": ["src/apf/development_control.py"], "allowed_operations": ["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"]}
-        from apf.self_improvement_execution import parse_approval_receipt, record_approval
-        with tempfile.TemporaryDirectory() as directory:
-            ledger_path = Path(directory) / "owner-approvals.json"
-            parsed = parse_approval_receipt(receipt, source_commit_sha="b" * 40)
-            record_approval(ledger_path=ledger_path, receipt=parsed, expected_request_id=parsed.request_id, expected_scope_digest=scope)
-            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-        fresh = included_usage_gate(approval_mode="allowlist", on_demand_enabled=False, usage_confirmed=True, cursor_remaining_percent=27, other_remaining_percent=91, observed_at=now.isoformat(), now=now, files_match_head=True, head_sha="b" * 40, expected_sha="b" * 40)
-        passed = pilot_preflight(usage=fresh, ledger=ledger, receipt_document=receipt, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, expires_at="2026-12-06T05:30:00+00:00", paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=0)
+        from apf.self_improvement_execution import parse_approval_receipt
+        parsed = parse_approval_receipt(receipt, source_commit_sha="b" * 40)
+        entry = {**parsed.canonical_document(), "receipt_digest": parsed.digest(), "expires_at": "2026-12-06T05:30:00+00:00", "expected_pid": 4242, "expected_started_at": "2026-12-06T00:00:00+00:00", "expected_sha": "b" * 40, "max_uses": 2, "consumed": 0, "reservations": [], "model": "composer-2.5", "fast": False}
+        ledger = {"schema_version": "apf.owner-approval-ledger/1.0", "entries": [entry]}
+        fresh = included_usage_gate(approval_mode="allowlist", on_demand_enabled=False, usage_confirmed=True, cursor_remaining_percent=27, other_remaining_percent=91, observed_at=now.isoformat(), now=now, files_match_head=True, head_sha="b" * 40, expected_sha="b" * 40, selected_model="composer-2.5", fast=False)
+        passed = pilot_preflight(usage=fresh, ledger=ledger, receipt_document=receipt, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"])
         self.assertEqual(passed["reason"], "pilot preflight passed")
-        self.assertFalse(passed["live_call_allowed"])
-        comment = pilot_preflight(usage=fresh, ledger=ledger, receipt_document={"body": "GitHub comment"}, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, expires_at="2026-12-06T05:30:00+00:00", paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=0)
+        self.assertTrue(passed["live_call_allowed"])
+        self.assertTrue(passed["live_replacement_allowed"])
+        comment = pilot_preflight(usage=fresh, ledger=ledger, receipt_document={"body": "GitHub comment"}, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"])
         self.assertIn("approval is not in the owner ledger", comment["reason"])
-        self.assertFalse(comment["live_replacement_allowed"])
-        exhausted = pilot_preflight(usage=fresh, ledger=ledger, receipt_document=receipt, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, expires_at="2026-12-06T05:30:00+00:00", paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=2)
+        self.assertFalse(comment["live_call_allowed"])
+        spent = {"schema_version": "apf.owner-approval-ledger/1.0", "entries": [{**entry, "consumed": 2}]}
+        exhausted = pilot_preflight(usage=fresh, ledger=spent, receipt_document=receipt, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"])
         self.assertIn("approval use count is exhausted", exhausted["reason"])
+        self.assertFalse(exhausted["live_call_allowed"])
         calls = []
         def worker(task):
             calls.append(task["task_id"])
@@ -816,13 +824,76 @@ class DevelopmentControlTests(unittest.TestCase):
         terminated = []
         exchange_queue = empty_queue()
         exchange_queue["pilot_cycles"].append({"task_id": "kept", "verified": True})
-        failed_exchange = exchange_watcher(preflight=passed, observed={"pid": 4242, "started_at": "2026-12-06T00:00:00+00:00", "path": "python.exe"}, expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", backup_matches=True, stop=stopped_exchange.append, start=lambda: 7070, health=lambda _pid: False, terminate=terminated.append, queue=exchange_queue, backup=empty_queue())
+        failed_exchange = exchange_watcher(preflight=passed, observed={"pid": 4242, "started_at": "2026-12-06T00:00:00+00:00", "path": "python.exe"}, expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", backup_matches=True, stop=stopped_exchange.append, start=lambda: 7070, health=lambda pid: pid != 7070, terminate=terminated.append, restart=lambda: 4242, queue=exchange_queue, backup=empty_queue())
         self.assertEqual(stopped_exchange, [4242])
         self.assertEqual(terminated, [7070])
         self.assertNotIn(4242, terminated)
+        self.assertEqual(failed_exchange["restarted_pid"], 4242)
+        self.assertTrue(failed_exchange["restart_healthy"])
         self.assertTrue(failed_exchange["recovered"])
         self.assertFalse(failed_exchange["cursor_called"])
         self.assertEqual([item["task_id"] for item in exchange_queue.get("pilot_cycles") or []], ["kept"])
+
+    def test_live_calls_recheck_usage_and_do_not_write_the_ledger(self):
+        now = datetime(2026, 12, 6, 4, 59, tzinfo=timezone.utc)
+        missing = Path(tempfile.mkdtemp()) / "pilot-execution-ledger.json"
+        blocked = execute_included_cycles(ledger_path=missing, tasks=[{"task_id": "one"}], usage_reader=lambda: {}, adapter=lambda task: {"cursor_called": True}, verifier=lambda result: True, now=now, backup=empty_queue())
+        self.assertFalse(missing.exists())
+        self.assertFalse(blocked["cursor_called"])
+        self.assertEqual(blocked["operator_action"], "승인 화면의 영수증을 로컬 승인 원장에 직접 저장하라")
+        self.assertEqual(blocked["entry"], "execute_included_cycles")
+        self.assertIn(str(pilot_ledger_path()), operator_approval_page({"request_id": "ASV-LIVE-EXECUTION-FINAL-V1"}))
+        self.assertIn("저장하지 않는다", operator_approval_page({"request_id": "ASV-LIVE-EXECUTION-FINAL-V1"}))
+        command = official_included_command("report the diff")
+        self.assertNotIn("--force", command)
+        self.assertNotIn("--yolo", command)
+        self.assertNotIn("--trust", command)
+        self.assertEqual(command[3], "composer-2.5")
+        scope = pilot_scope_digest(task_id="ASV-LIVE-EXECUTION-FINAL-V1", expected_pid=22348, expected_started_at="2026-12-05T02:46:42Z", expected_sha="b" * 40, expires_at="2026-12-06T06:00:00+00:00", max_uses=2)
+        receipt = {"schema_version": "apf.owner-approval-receipt/1.0", "state": "OWNER_APPROVED", "request_id": "ASV-LIVE-EXECUTION-FINAL-V1", "scope_digest": scope, "approver": "operator", "approved_at": "2026-12-06T04:50:00+00:00", "allowed_paths": ["src/apf/development_control.py"], "allowed_operations": ["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"]}
+        from apf.self_improvement_execution import parse_approval_receipt
+        parsed = parse_approval_receipt(receipt, source_commit_sha="b" * 40)
+        entry = {**parsed.canonical_document(), "receipt_digest": parsed.digest(), "expires_at": "2026-12-06T06:00:00+00:00", "expected_pid": 22348, "expected_started_at": "2026-12-05T02:46:42Z", "expected_sha": "b" * 40, "max_uses": 2, "consumed": 0, "reservations": [], "model": "composer-2.5", "fast": False}
+        with tempfile.TemporaryDirectory() as directory:
+            ledger_path = Path(directory) / "pilot-execution-ledger.json"
+            ledger_path.write_text(json.dumps({"schema_version": "apf.owner-approval-ledger/1.0", "entries": [entry]}), encoding="utf-8")
+            reads = []
+            adapter_calls = []
+            def reader():
+                reads.append(len(reads) + 1)
+                on_demand = len(reads) == 2
+                return {"approval_mode": "allowlist", "on_demand_enabled": on_demand, "usage_confirmed": True, "cursor_remaining_percent": 27, "other_remaining_percent": 91, "observed_at": now.isoformat(), "files_match_head": True, "head_sha": "b" * 40, "expected_sha": "b" * 40, "selected_model": "composer-2.5", "fast": False, "request_id": "ASV-LIVE-EXECUTION-FINAL-V1", "source_commit_sha": "b" * 40, "receipt": receipt, "paths": ["src/apf/development_control.py"], "operations": ["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"]}
+            def adapter(task):
+                adapter_calls.append(task["task_id"])
+                return {"adapter": "official-cli", "cursor_called": True, "tests_passed": True, "head_sha": "b" * 40, "additional_cost_krw": 0}
+            stopped = execute_included_cycles(ledger_path=ledger_path, tasks=[{"task_id": "one"}, {"task_id": "two"}], usage_reader=reader, adapter=adapter, verifier=lambda result: verify_cycle_evidence(result, expected_sha="b" * 40), now=now, backup=empty_queue())
+            self.assertEqual(adapter_calls, ["one"])
+            self.assertEqual(len(reads), 2)
+            self.assertIn("on-demand is not confirmed off", stopped["reason"])
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["entries"][0]["consumed"], 1)
+            ledger_path.write_text(json.dumps({"schema_version": "apf.owner-approval-ledger/1.0", "entries": [{**entry}]}), encoding="utf-8")
+            def stable_reader():
+                reads.append("stable")
+                return {"approval_mode": "allowlist", "on_demand_enabled": False, "usage_confirmed": True, "cursor_remaining_percent": 27, "other_remaining_percent": 91, "observed_at": now.isoformat(), "files_match_head": True, "head_sha": "b" * 40, "expected_sha": "b" * 40, "selected_model": "composer-2.5", "fast": False, "request_id": "ASV-LIVE-EXECUTION-FINAL-V1", "source_commit_sha": "b" * 40, "receipt": receipt, "paths": ["src/apf/development_control.py"], "operations": ["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"]}
+            finished = execute_included_cycles(ledger_path=ledger_path, tasks=[{"task_id": "alpha"}, {"task_id": "beta"}, {"task_id": "gamma"}], usage_reader=stable_reader, adapter=adapter, verifier=lambda result: verify_cycle_evidence(result, expected_sha="b" * 40), now=now, backup=empty_queue())
+            self.assertEqual(finished["completed"], 2)
+            self.assertEqual([item["task_id"] for item in finished["calls"]], ["alpha", "beta"])
+            self.assertFalse(finished["auto_execute"])
+            self.assertEqual(finished["additional_cost_krw"], 0)
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["entries"][0]["consumed"], 2)
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["entries"][0]["reservations"], [])
+            ledger_path.write_text(json.dumps({"schema_version": "apf.owner-approval-ledger/1.0", "entries": [{**entry}]}), encoding="utf-8")
+            unverified = execute_included_cycles(ledger_path=ledger_path, tasks=[{"task_id": "bad"}, {"task_id": "next"}], usage_reader=stable_reader, adapter=lambda task: {"adapter": "official-cli", "cursor_called": True, "tests_passed": False, "head_sha": "b" * 40, "additional_cost_krw": 0}, verifier=lambda result: verify_cycle_evidence(result, expected_sha="b" * 40), now=now, backup=empty_queue())
+            self.assertEqual(unverified["calls"], [])
+            self.assertEqual(unverified["reason"], "pilot result was not independently verified")
+            saved = json.loads(ledger_path.read_text(encoding="utf-8"))["entries"][0]
+            self.assertEqual(saved["consumed"], 0)
+            self.assertEqual(saved["reservations"], [])
+            crashed = execute_included_cycles(ledger_path=ledger_path, tasks=[{"task_id": "crash", "crash_after_reserve": True}], usage_reader=stable_reader, adapter=adapter, verifier=lambda result: True, now=now, backup=empty_queue())
+            self.assertTrue(crashed["recovered"])
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["entries"][0]["consumed"], 0)
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["entries"][0]["reservations"], [])
+        self.assertEqual(operator_next_action("selected model is outside the included pool"), "포함 풀의 Composer 2.5를 선택한 뒤 같은 실행 진입점을 다시 실행하라")
 
 
 if __name__ == "__main__":
