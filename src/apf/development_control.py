@@ -1071,6 +1071,145 @@ def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid:
         return outcome
 
 
+PILOT_CYCLE_LIMIT = 2
+PILOT_FRESHNESS_SECONDS = 1200
+
+
+def included_usage_gate(*, approval_mode: str, on_demand_enabled: bool | None, usage_confirmed: bool, cursor_remaining_percent: int | None, other_remaining_percent: int | None, observed_at: str, now: datetime, files_match_head: bool, head_sha: str, expected_sha: str) -> dict:
+    """Use the included subscription only. A paid reservation is not opened from this gate."""
+    reasons = []
+    if approval_mode != "allowlist":
+        reasons.append("cli approval mode is not allowlist")
+    if on_demand_enabled is not False:
+        reasons.append("on-demand is not confirmed off")
+    if not usage_confirmed or not isinstance(cursor_remaining_percent, int) or not isinstance(other_remaining_percent, int):
+        reasons.append("included usage is not confirmed")
+    elif cursor_remaining_percent <= 0:
+        reasons.append("included usage is exhausted")
+    try:
+        observed = datetime.fromisoformat(observed_at)
+        age = (now - observed).total_seconds() if observed.tzinfo is not None else None
+    except (TypeError, ValueError):
+        age = None
+    if age is None or age < 0 or age > PILOT_FRESHNESS_SECONDS:
+        reasons.append("included usage confirmation is stale")
+    if not files_match_head or head_sha != expected_sha or len(str(head_sha)) != 40:
+        reasons.append("code identity does not match")
+    return {
+        "included_path": not reasons,
+        "paid_reservation": False,
+        "additional_cost_krw": 0,
+        "reasons": reasons,
+    }
+
+
+def pilot_preflight(*, usage: dict, ledger: object, receipt_document: dict | None, source_commit_sha: str, expected_request_id: str, expected_scope_digest: str, now: datetime, expires_at: str | None, paths: list[str], operations: list[str], uses: int) -> dict:
+    """The GitHub comment is not a receipt. Missing, stale, or out-of-scope approval blocks the live pilot."""
+    reasons = list(usage.get("reasons") or [])
+    authenticated = False
+    if receipt_document is None or not isinstance(ledger, dict):
+        reasons.append("approval is not in the owner ledger")
+    else:
+        decision = lookup_owner_approval(ledger, receipt_document, source_commit_sha=source_commit_sha, expected_request_id=expected_request_id, expected_scope_digest=expected_scope_digest)
+        authenticated = bool(decision.get("operator_authenticated"))
+        if not authenticated:
+            reasons.append(str(decision.get("reason") or "approval is not in the owner ledger"))
+        else:
+            for path in paths:
+                for operation in operations:
+                    scoped = owner_scope_allows(decision, receipt_document, path=path, operation=operation)
+                    if not scoped.get("scope_allowed"):
+                        reasons.append(str(scoped.get("reason") or "approval scope does not match"))
+        if not expires_at:
+            reasons.append("approval expiry is missing")
+        else:
+            try:
+                expires = datetime.fromisoformat(expires_at)
+            except ValueError:
+                expires = None
+            if expires is None or expires.tzinfo is None or expires <= now:
+                reasons.append("approval expired")
+    if uses >= PILOT_CYCLE_LIMIT:
+        reasons.append("approval use count is exhausted")
+    unique = list(dict.fromkeys(reasons))
+    allowed = not unique
+    return {
+        "operator_authenticated": authenticated,
+        "included_cycle_allowed": allowed and "RUN_INCLUDED_CYCLE" in operations,
+        "live_replacement_allowed": allowed and "WATCHER_REPLACE" in operations,
+        "live_call_allowed": False,
+        "cursor_called": False,
+        "additional_cost_krw": 0,
+        "paid_reservation": False,
+        "reason": "pilot preflight passed" if allowed else "; ".join(unique),
+    }
+
+
+def run_pilot_cycles(queue: dict, tasks: list[dict], worker, *, backup: dict, armed: bool) -> dict:
+    """Run at most two isolated cycles. The second starts only after the first is verified, then automatic execution stops."""
+    calls = []
+    if not armed or queue.get("pilot_stopped"):
+        return {"completed": 0, "auto_execute": False, "cursor_called": False, "additional_cost_krw": 0, "recovered": False, "reason": "automatic execution is stopped", "calls": calls}
+    for task in tasks[:PILOT_CYCLE_LIMIT]:
+        task_id = str(task.get("task_id") or "")
+        known = [item for item in queue.get("pilot_cycles") or [] if isinstance(item, dict)]
+        if any(item.get("task_id") == task_id for item in known) or any(item.get("task_id") == task_id for item in queue.get("pilot_reservations") or []):
+            queue["pilot_stopped"] = True
+            return {"completed": len(known), "auto_execute": False, "cursor_called": False, "additional_cost_krw": 0, "recovered": False, "reason": "duplicate pilot cycle", "calls": calls}
+        if known and not known[-1].get("verified"):
+            return {"completed": len(known), "auto_execute": False, "cursor_called": False, "additional_cost_krw": 0, "recovered": False, "reason": "previous cycle is not verified", "calls": calls}
+        if task.get("crash_before"):
+            restored = recover_queue(backup, queue)
+            queue.clear()
+            queue.update(restored)
+            queue["pilot_stopped"] = True
+            return {"completed": len(queue.get("pilot_cycles") or []), "auto_execute": False, "cursor_called": False, "additional_cost_krw": 0, "recovered": True, "reason": "pilot crashed and the queue was restored", "calls": calls}
+        queue.setdefault("pilot_reservations", []).append({"task_id": task_id, "state": "reserved"})
+        outcome = worker(task)
+        calls.append(task_id)
+        if outcome.get("cursor_called"):
+            queue["pilot_reservations"] = [item for item in queue.get("pilot_reservations") or [] if item.get("task_id") != task_id]
+            queue["pilot_stopped"] = True
+            return {"completed": len(queue.get("pilot_cycles") or []), "auto_execute": False, "cursor_called": True, "additional_cost_krw": 0, "recovered": False, "reason": "pilot worker called Cursor and was stopped", "calls": calls}
+        if not outcome.get("ok") or not outcome.get("verified"):
+            restored = recover_queue(backup, queue)
+            restored["pilot_reservations"] = [item for item in restored.get("pilot_reservations") or [] if item.get("task_id") != task_id]
+            queue.clear()
+            queue.update(restored)
+            queue["pilot_stopped"] = True
+            return {"completed": len(queue.get("pilot_cycles") or []), "auto_execute": False, "cursor_called": False, "additional_cost_krw": 0, "recovered": True, "reason": "pilot cycle failed and the queue was restored", "calls": calls}
+        queue["pilot_reservations"] = [item for item in queue.get("pilot_reservations") or [] if item.get("task_id") != task_id]
+        queue.setdefault("pilot_cycles", []).append({"task_id": task_id, "verified": True, "head_sha": str(outcome.get("head_sha") or ""), "cursor_called": False, "additional_cost_krw": 0})
+    queue["pilot_stopped"] = True
+    return {"completed": len(queue.get("pilot_cycles") or []), "auto_execute": False, "cursor_called": False, "additional_cost_krw": 0, "recovered": False, "reason": "pilot cycles finished and automatic execution stopped", "calls": calls}
+
+
+def exchange_watcher(*, preflight: dict, observed: dict, expected_pid: int, expected_started_at: str, backup_matches: bool, stop, start, health, terminate, queue: dict, backup: dict) -> dict:
+    """Stop the observed watcher only after preflight allows that pid. A failed new process is the only process that is terminated."""
+    if not preflight.get("live_replacement_allowed"):
+        return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "reason": str(preflight.get("reason") or "live replacement is not approved")}
+    identity = confirm_watcher_identity(observed, expected_pid=expected_pid)
+    if not identity["same_process"] or str(observed.get("started_at") or "") != str(expected_started_at):
+        return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "reason": "watcher identity changed"}
+    if not backup_matches:
+        return {"stopped": False, "started": False, "recovered": False, "cursor_called": False, "reason": "watcher backup does not match"}
+    stopped = []
+    try:
+        stop(int(expected_pid))
+        stopped.append(int(expected_pid))
+        new_pid = int(start())
+        if not health(new_pid):
+            if terminate is not None:
+                terminate(new_pid)
+            raise RuntimeError("new watcher failed")
+        return {"stopped": True, "started": True, "new_pid": new_pid, "recovered": False, "cursor_called": False, "terminated": [], "reason": "watcher exchange confirmed"}
+    except Exception:
+        restored = recover_queue(backup, queue)
+        queue.clear()
+        queue.update(restored)
+        return {"stopped": bool(stopped), "started": False, "recovered": True, "cursor_called": False, "terminated_old": False, "reason": "watcher exchange failed and the queue was restored"}
+
+
 def controller_capabilities(*, blocked: str = "") -> list[dict]:
     """Twelve control functions. A blocked function does not remove the others."""
     rows = [
@@ -1308,7 +1447,7 @@ def recover_queue(backup: dict, current: dict) -> dict:
 
     merged = empty_queue()
     merged.update(current or {})
-    for key in ("waiting_comments", "used_approvals", "seen_comments", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings", "approval_reservations"):
+    for key in ("waiting_comments", "used_approvals", "seen_comments", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings", "approval_reservations", "pilot_cycles", "pilot_reservations"):
         merged[key] = _union(backup.get(key), (current or {}).get(key))
     preserved = dict(backup.get("preserved_fields") or {})
     preserved.update((current or {}).get("preserved_fields") or {})

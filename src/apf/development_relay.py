@@ -65,6 +65,8 @@ def empty_queue() -> dict:
         "publish_suppressed": False,
         "approval_reservations": [],
         "budget_ledger": {},
+        "pilot_cycles": [],
+        "pilot_reservations": [],
     }
 
 

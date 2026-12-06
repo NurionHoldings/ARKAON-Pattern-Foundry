@@ -20,6 +20,7 @@ from apf.development_control import (
     cursor_running,
     guard_repeat,
     handoff_interface,
+    included_usage_gate,
     kst_period_keys,
     linux_trial_plan,
     mock_handoff,
@@ -31,6 +32,7 @@ from apf.development_control import (
     controller_capabilities,
     compare_git_identity,
     confirm_backup_hash,
+    exchange_watcher,
     confirm_watcher_identity,
     consume_activation,
     execution_module_paths,
@@ -45,6 +47,7 @@ from apf.development_control import (
     lookup_owner_approval,
     load_grant_document,
     note_publish_failure,
+    pilot_preflight,
     prepare_cutover,
     prepare_replacement,
     publish_allowed,
@@ -54,6 +57,7 @@ from apf.development_control import (
     reserve_budget,
     require_live_entry,
     run_cutover,
+    run_pilot_cycles,
     screen_activation_grant,
     settle_budget,
     single_task_handoff_plan,
@@ -748,6 +752,77 @@ class DevelopmentControlTests(unittest.TestCase):
             self.assertFalse(second["reservation_allowed"])
             self.assertEqual(load_queue(path)["budget_ledger"]["reservations"][0]["task_id"], "one")
             self.assertEqual(sum(item["reserve_krw"] for item in load_queue(path)["budget_ledger"]["spent"]), 9100)
+
+    def test_two_cycle_pilot_blocks_without_a_fresh_owner_receipt(self):
+        now = datetime(2026, 12, 6, 4, 48, tzinfo=timezone.utc)
+        stale = included_usage_gate(approval_mode="allowlist", on_demand_enabled=False, usage_confirmed=True, cursor_remaining_percent=27, other_remaining_percent=91, observed_at="2026-12-06T04:22:00+00:00", now=now, files_match_head=True, head_sha="a" * 40, expected_sha="a" * 40)
+        self.assertIn("included usage confirmation is stale", stale["reasons"])
+        self.assertFalse(stale["paid_reservation"])
+        enabled = included_usage_gate(approval_mode="allowlist", on_demand_enabled=True, usage_confirmed=True, cursor_remaining_percent=27, other_remaining_percent=91, observed_at=now.isoformat(), now=now, files_match_head=True, head_sha="a" * 40, expected_sha="a" * 40)
+        self.assertIn("on-demand is not confirmed off", enabled["reasons"])
+        blocked = pilot_preflight(usage=stale, ledger=None, receipt_document=None, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest="c" * 64, now=now, expires_at=None, paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=0)
+        self.assertFalse(blocked["live_call_allowed"])
+        self.assertFalse(blocked["live_replacement_allowed"])
+        self.assertFalse(blocked["included_cycle_allowed"])
+        self.assertIn("approval is not in the owner ledger", blocked["reason"])
+        self.assertEqual(blocked["additional_cost_krw"], 0)
+        stopped = []
+        refused = exchange_watcher(preflight=blocked, observed={"pid": 22348, "started_at": "2026-12-05T02:46:42Z", "path": "python.exe"}, expected_pid=22348, expected_started_at="2026-12-05T02:46:42Z", backup_matches=True, stop=lambda pid: stopped.append(pid), start=lambda: 1, health=lambda _pid: True, terminate=None, queue=empty_queue(), backup=empty_queue())
+        self.assertEqual(stopped, [])
+        self.assertFalse(refused["stopped"])
+        self.assertFalse(refused["cursor_called"])
+        scope = activation_scope_digest(task_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", expected_sha="b" * 40)
+        receipt = {"schema_version": "apf.owner-approval-receipt/1.0", "state": "OWNER_APPROVED", "request_id": "ASV-LIVE-TWO-CYCLE-PILOT-V1", "scope_digest": scope, "approver": "operator", "approved_at": "2026-12-06T04:40:00+00:00", "allowed_paths": ["src/apf/development_control.py"], "allowed_operations": ["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"]}
+        from apf.self_improvement_execution import parse_approval_receipt, record_approval
+        with tempfile.TemporaryDirectory() as directory:
+            ledger_path = Path(directory) / "owner-approvals.json"
+            parsed = parse_approval_receipt(receipt, source_commit_sha="b" * 40)
+            record_approval(ledger_path=ledger_path, receipt=parsed, expected_request_id=parsed.request_id, expected_scope_digest=scope)
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        fresh = included_usage_gate(approval_mode="allowlist", on_demand_enabled=False, usage_confirmed=True, cursor_remaining_percent=27, other_remaining_percent=91, observed_at=now.isoformat(), now=now, files_match_head=True, head_sha="b" * 40, expected_sha="b" * 40)
+        passed = pilot_preflight(usage=fresh, ledger=ledger, receipt_document=receipt, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, expires_at="2026-12-06T05:30:00+00:00", paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=0)
+        self.assertEqual(passed["reason"], "pilot preflight passed")
+        self.assertFalse(passed["live_call_allowed"])
+        comment = pilot_preflight(usage=fresh, ledger=ledger, receipt_document={"body": "GitHub comment"}, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, expires_at="2026-12-06T05:30:00+00:00", paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=0)
+        self.assertIn("approval is not in the owner ledger", comment["reason"])
+        self.assertFalse(comment["live_replacement_allowed"])
+        exhausted = pilot_preflight(usage=fresh, ledger=ledger, receipt_document=receipt, source_commit_sha="b" * 40, expected_request_id="ASV-LIVE-TWO-CYCLE-PILOT-V1", expected_scope_digest=scope, now=now, expires_at="2026-12-06T05:30:00+00:00", paths=["src/apf/development_control.py"], operations=["RUN_INCLUDED_CYCLE", "WATCHER_REPLACE"], uses=2)
+        self.assertIn("approval use count is exhausted", exhausted["reason"])
+        calls = []
+        def worker(task):
+            calls.append(task["task_id"])
+            if task["task_id"] == "fail":
+                return {"ok": False, "verified": False, "cursor_called": False}
+            return {"ok": True, "verified": True, "head_sha": "b" * 40, "cursor_called": False}
+        queue = empty_queue()
+        finished = run_pilot_cycles(queue, [{"task_id": "one"}, {"task_id": "two"}, {"task_id": "three"}], worker, backup=empty_queue(), armed=True)
+        self.assertEqual(finished["calls"], ["one", "two"])
+        self.assertEqual(finished["completed"], 2)
+        self.assertFalse(finished["cursor_called"])
+        self.assertEqual(finished["additional_cost_krw"], 0)
+        self.assertEqual(run_pilot_cycles(queue, [{"task_id": "four"}], worker, backup=empty_queue(), armed=True)["reason"], "automatic execution is stopped")
+        self.assertEqual(calls, ["one", "two"])
+        failed_queue = empty_queue()
+        failed = run_pilot_cycles(failed_queue, [{"task_id": "fail"}, {"task_id": "next"}], worker, backup=empty_queue(), armed=True)
+        self.assertTrue(failed["recovered"])
+        self.assertEqual(failed["calls"], ["fail"])
+        self.assertEqual(failed_queue.get("pilot_cycles"), [])
+        crash_queue = empty_queue()
+        crashed = run_pilot_cycles(crash_queue, [{"task_id": "kept"}, {"task_id": "boom", "crash_before": True}], worker, backup=empty_queue(), armed=True)
+        self.assertTrue(crashed["recovered"])
+        self.assertEqual([item["task_id"] for item in crash_queue.get("pilot_cycles") or []], ["kept"])
+        self.assertEqual(crashed["calls"], ["kept"])
+        stopped_exchange = []
+        terminated = []
+        exchange_queue = empty_queue()
+        exchange_queue["pilot_cycles"].append({"task_id": "kept", "verified": True})
+        failed_exchange = exchange_watcher(preflight=passed, observed={"pid": 4242, "started_at": "2026-12-06T00:00:00+00:00", "path": "python.exe"}, expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", backup_matches=True, stop=stopped_exchange.append, start=lambda: 7070, health=lambda _pid: False, terminate=terminated.append, queue=exchange_queue, backup=empty_queue())
+        self.assertEqual(stopped_exchange, [4242])
+        self.assertEqual(terminated, [7070])
+        self.assertNotIn(4242, terminated)
+        self.assertTrue(failed_exchange["recovered"])
+        self.assertFalse(failed_exchange["cursor_called"])
+        self.assertEqual([item["task_id"] for item in exchange_queue.get("pilot_cycles") or []], ["kept"])
 
 
 if __name__ == "__main__":
