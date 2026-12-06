@@ -144,8 +144,13 @@ def status_document(report: dict) -> str:
         f"<p>{stall['failures']}</p>",
         "<h2>검수</h2>",
         f"<p>{_text(timeline.get('review') or 'not-submitted-by-this-screen')}</p>",
-        f"<p>조회 시각: {_text(host.get('observed_at') or timeline.get('observed_at') or '')}</p>",
-        f"<p>관측 출처: {_text(host.get('source') or 'queue')}</p>",
+        f"<p>조회 시각: {_text(host.get('observed_at') or timeline.get('observed_at') or 'unknown')}</p>",
+        f"<p>관측 출처: {_text((report.get('observation') or {}).get('source') or host.get('source') or 'unknown')}</p>",
+        f"<p>관측 신선도: {_text((report.get('observation') or {}).get('freshness') or 'unknown')}</p>",
+        f"<p>하트비트: {_text(timeline.get('heartbeat_at') or 'unknown')}</p>",
+        f"<p>개발 증거 시각: {_text(timeline.get('last_evidence_at') or 'unknown')}</p>",
+        f"<p>준비 작업: {_text(', '.join((report.get('wave') or {}).get('ready') or []) or 'unknown')}</p>",
+        f"<p>보류 작업: {_text(', '.join((report.get('wave') or {}).get('held') or []) or 'unknown')}</p>",
         "<h2>유지 공정</h2>",
         f"<p>{_text(', '.join(report.get('open_work') or []))}</p>",
         "</body></html>",
@@ -311,10 +316,186 @@ def watch_timeline(queue: dict, events: list[dict], *, now: datetime, watcher_al
         "failure_count": len(failures),
         "retry_count": len(retries),
         "unprocessed": len(queue.get("unprocessed") or []),
+        "heartbeat_at": queue_written_at or "unknown",
         "development": "verified" if evidence_at else "no verified development evidence",
         "review": "" if not reviews else str(max(reviews, key=lambda item: item["created_at"])["id"]),
         "cursor_called": False,
         "execution_allowed": False,
+    }
+
+
+def observation_record(*, query_ok: bool, source: str, observed_at: str, now: datetime, poll_seconds: int = 300) -> dict:
+    """Query failure is unknown. A timestamp is fresh only while it is inside the poll interval."""
+    if not query_ok:
+        return {"observed_at": "unknown", "source": source or "unknown", "freshness": "unknown", "query": "failed", "age_seconds": "unknown", "cursor_called": False}
+    age = _age_seconds(now, observed_at)
+    if age is None:
+        freshness = "unknown"
+    elif age <= poll_seconds:
+        freshness = "fresh"
+    else:
+        freshness = "stale"
+    return {"observed_at": observed_at or "unknown", "source": source or "unknown", "freshness": freshness, "query": "ok", "age_seconds": "unknown" if age is None else age, "cursor_called": False}
+
+
+def reconcile_recorded_reply(queue: dict, *, reply_id: int, source_comment_id: int, task_id: str, kind: str = "waiting") -> dict:
+    """Bind a reply id that was published but not recorded. This does not post again."""
+    from apf.collaboration_bridge import register_posted_reply
+
+    reply_id = int(reply_id)
+    source_comment_id = int(source_comment_id)
+    existing = [item for item in queue.get("posted_replies") or [] if int(item.get("reply_id") or -1) == reply_id and item.get("task_id") == task_id]
+    if existing:
+        return {"recorded": False, "duplicate": True, "reply_id": reply_id, "source_comment_id": source_comment_id, "reason": "duplicate receive", "cursor_called": False, "execution_allowed": False}
+    register_posted_reply(queue, reply_id=reply_id, source_comment_id=source_comment_id, task_id=task_id, kind=kind)
+    waiting = {int(item) for item in queue.get("waiting_comments") or []}
+    waiting.add(source_comment_id)
+    queue["waiting_comments"] = sorted(waiting)
+    queue["outbox"] = [item for item in queue.get("outbox") or [] if int(item.get("source_comment_id") or -1) != source_comment_id]
+    return {"recorded": True, "duplicate": False, "reply_id": reply_id, "source_comment_id": source_comment_id, "reason": "reconciled", "cursor_called": False, "execution_allowed": False}
+
+
+def publish_then_record(queue: dict, action: dict, *, publish, record) -> dict:
+    """Publish is injected. A failed record keeps the returned id and reconciles without a second publish."""
+    reply_id = int(publish(action))
+    try:
+        record(queue, reply_id)
+    except Exception:
+        queue.setdefault("failures", []).append({"comment_id": int(action.get("source_comment_id") or 0), "reason": "record failed"})
+        reconciled = reconcile_recorded_reply(queue, reply_id=reply_id, source_comment_id=int(action["source_comment_id"]), task_id=str(action["task_id"]), kind=str(action.get("kind") or "waiting"))
+        reconciled["publish_count"] = 1
+        return reconciled
+    return {"recorded": True, "duplicate": False, "reply_id": reply_id, "reconciled": False, "publish_count": 1, "cursor_called": False, "execution_allowed": False}
+
+
+def ready_queue(tasks: list[dict]) -> dict:
+    """Independent work stays ready. Only successors of a blocked task are held. A cycle is not a ready queue."""
+    nodes: dict[str, dict] = {}
+    for task in tasks:
+        task_id = str(task.get("task_id") or "").strip()
+        if not task_id or task_id in nodes:
+            return {"accepted": False, "reason": "task id is required", "ready": [], "held": [], "waiting": [], "cycle": [], "cursor_called": False, "execution_allowed": False}
+        nodes[task_id] = {
+            "dependencies": [str(item).strip() for item in task.get("dependencies") or [] if str(item).strip()],
+            "blocked": bool(task.get("blocked")),
+            "complete": bool(task.get("complete") or task.get("verified")),
+        }
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    cycle: list[str] = []
+
+    def walk(node: str, stack: list[str]) -> None:
+        if node not in nodes or node in visited or cycle:
+            return
+        if node in visiting:
+            cycle.extend(stack[stack.index(node):] + [node])
+            return
+        visiting.add(node)
+        stack.append(node)
+        for dependency in nodes[node]["dependencies"]:
+            walk(dependency, stack)
+        stack.pop()
+        visiting.remove(node)
+        visited.add(node)
+
+    for task_id in list(nodes):
+        walk(task_id, [])
+    if cycle:
+        return {"accepted": False, "reason": "dependency cycle", "ready": [], "held": [], "waiting": [], "cycle": cycle, "cursor_called": False, "execution_allowed": False}
+    held: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for task_id, node in nodes.items():
+            if task_id in held:
+                continue
+            if node["blocked"] or any(dependency in held for dependency in node["dependencies"]):
+                held.add(task_id)
+                changed = True
+    ready = []
+    waiting = []
+    for task_id, node in nodes.items():
+        if task_id in held:
+            continue
+        unfinished = [dependency for dependency in node["dependencies"] if dependency not in nodes or not nodes[dependency]["complete"]]
+        if unfinished:
+            waiting.append(task_id)
+        else:
+            ready.append(task_id)
+    return {"accepted": True, "reason": "", "ready": sorted(ready), "held": sorted(held), "waiting": sorted(waiting), "cycle": [], "cursor_called": False, "execution_allowed": False}
+
+
+def separate_heartbeat(*, heartbeat_at: str, evidence_at: str, now: datetime, poll_seconds: int = 300, waiting: bool = False, watcher_alive: bool | None = True, query_ok: bool = True) -> dict:
+    """A development-evidence timestamp does not refresh the poll heartbeat."""
+    if not query_ok or watcher_alive is None:
+        return {"heartbeat_at": "unknown", "evidence_at": evidence_at or "unknown", "heartbeat": "unknown", "cause": "process-query-failed", "cursor_called": False, "execution_allowed": False}
+    age = _age_seconds(now, heartbeat_at)
+    heartbeat = "unknown" if age is None else ("fresh" if age <= poll_seconds * 2 else "stale")
+    if not watcher_alive:
+        cause = "system-fault"
+    elif heartbeat == "stale":
+        cause = "watcher-stall"
+    elif waiting:
+        cause = "approval-wait"
+    else:
+        cause = "idle"
+    return {"heartbeat_at": heartbeat_at or "unknown", "evidence_at": evidence_at or "unknown", "heartbeat": heartbeat, "cause": cause, "cursor_called": False, "execution_allowed": False}
+
+
+def bind_execution_evidence(result: dict) -> dict:
+    """Repository, branch, full SHA, and test evidence must agree. A co-author line is not that evidence."""
+    if str(result.get("co_author") or result.get("coauthored_by") or "").strip():
+        return {"verified": False, "reason": "co-author display is not execution evidence", "repository": "unknown", "branch": "unknown", "head_sha": "unknown", "cursor_called": False, "execution_allowed": False}
+    reasons = []
+    repository = str(result.get("repository") or "").strip()
+    branch = str(result.get("branch") or "").strip()
+    head = str(result.get("head_sha") or "").strip()
+    if not repository:
+        reasons.append("repository is required")
+    if not branch:
+        reasons.append("branch is required")
+    if len(head) != 40 or any(char not in "0123456789abcdef" for char in head):
+        reasons.append("head sha is not a full commit")
+    claimed = str(result.get("claimed_sha") or "").strip()
+    if claimed and claimed != head:
+        reasons.append("sha mismatch")
+    content = result.get("test_evidence")
+    evidence = str(result.get("test_evidence_sha256") or "")
+    if not isinstance(content, str) or not content or sha256(content.encode("utf-8")).hexdigest() != evidence:
+        reasons.append("test evidence does not match its hash")
+    return {
+        "verified": not reasons,
+        "reason": "; ".join(reasons),
+        "repository": repository or "unknown",
+        "branch": branch or "unknown",
+        "head_sha": head or "unknown",
+        "cursor_called": False,
+        "execution_allowed": False,
+    }
+
+
+def wave_status(*, observation: dict, link: dict, graph: dict, heartbeat: dict, evidence: dict) -> dict:
+    """Structured observations. A missing value stays unknown instead of a guessed state."""
+    def known(value: object) -> object:
+        return "unknown" if value is None or value == "" else value
+
+    accepted = bool(graph.get("accepted"))
+    return {
+        "observation": observation,
+        "source_comment_id": known(link.get("source_comment_id")),
+        "reply_id": known(link.get("reply_id")),
+        "retry_count": "unknown" if link.get("retry_count") is None else link.get("retry_count"),
+        "ready": list(graph.get("ready") or []) if accepted else [],
+        "held": list(graph.get("held") or []) if accepted else [],
+        "graph_reason": graph.get("reason") or "unknown",
+        "heartbeat_at": known(heartbeat.get("heartbeat_at")),
+        "evidence_at": known(heartbeat.get("evidence_at")),
+        "cause": known(heartbeat.get("cause")),
+        "verified": evidence["verified"] if "verified" in evidence else "unknown",
+        "evidence_reason": evidence.get("reason") or "unknown",
+        "cursor_called": False,
+        "execution_allowed": False,
+        "activation_performed": False,
     }
 
 
@@ -421,6 +602,7 @@ def assemble_control(*, queue: dict, records: list[dict], events: list[dict], no
     report["restart_performed"] = False
     report["execution_allowed"] = False
     report["open_work"] = list(queue.get("open_work") or [])
+    report["observation"] = observation_record(query_ok=query_ok, source=source, observed_at=queue_written_at, now=now)
     if not query_ok:
         report["process"] = {**report["process"], "cursor_process_running": None, "agent_process_running": None}
     return report
@@ -612,6 +794,22 @@ def lookup_owner_approval(ledger: object, receipt_document: dict, *, source_comm
     return decision
 
 
+def owner_scope_allows(decision: dict, receipt_document: dict, *, path: str, operation: str) -> dict:
+    """The ledger path list and operation list are the ACL. A matching digest alone does not widen them."""
+    if not decision.get("operator_authenticated"):
+        return decision
+    paths = [str(item) for item in receipt_document.get("allowed_paths") or []]
+    operations = [str(item) for item in receipt_document.get("allowed_operations") or []]
+    if path not in paths:
+        return _denied("approval path is outside the ledger", replace_flag=False)
+    if operation not in operations:
+        return _denied("approval operation is outside the ledger", replace_flag=False)
+    allowed = dict(decision)
+    allowed["scope_allowed"] = True
+    allowed["reason"] = "owner ledger scope matches"
+    return allowed
+
+
 def consume_activation(queue: dict, digest: str) -> None:
     """Record one use. A second use of the same digest is rejected."""
     if digest in {str(item) for item in queue.get("used_approvals") or []}:
@@ -622,7 +820,7 @@ def consume_activation(queue: dict, digest: str) -> None:
 LIVE_WATCHER_PID = 22348
 
 
-def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid: int, expected_started_at: str, operator: dict, stop, start, health, live_path: Path | None = None, state_path: Path | None = None) -> dict:
+def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid: int, expected_started_at: str, operator: dict, stop, start, health, live_path: Path | None = None, state_path: Path | None = None, reserved_pids: set[int] | None = None, terminate=None, crash_at: str = "") -> dict:
     """Reserve, stop, start, confirm, or restore. The live watcher pid is refused before any of those steps."""
     from apf.development_relay import RelayError, load_queue, locked_update, save_queue
 
@@ -638,8 +836,10 @@ def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid:
         "operator_authenticated": bool(operator.get("operator_authenticated")),
         "reason": "",
     }
-    if int(observed.get("pid") or 0) == LIVE_WATCHER_PID:
-        outcome["reason"] = "the live watcher is reserved"
+    reserved = {int(item) for item in reserved_pids or set()}
+    reserved.add(LIVE_WATCHER_PID)
+    if int(observed.get("pid") or 0) in reserved:
+        outcome["reason"] = "the live watcher is reserved" if int(observed.get("pid") or 0) == LIVE_WATCHER_PID else "the reserved watcher is not stopped"
         return outcome
     if live_path is not None and state_path is not None and Path(state_path).resolve() == Path(live_path).resolve():
         outcome["reason"] = "the live watcher state is reserved"
@@ -671,12 +871,16 @@ def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid:
         outcome["reason"] = str(error)
         return outcome
     try:
+        if crash_at == "after-reserve":
+            raise RuntimeError("crash after reserve")
         stop(int(expected_pid))
         outcome["stopped"] = True
         new_pid = int(start())
         outcome["started"] = True
         outcome["new_pid"] = new_pid
         if not health(new_pid):
+            if terminate is not None:
+                terminate(new_pid)
             raise RuntimeError("new watcher failed")
 
         def confirm(queue: dict) -> None:

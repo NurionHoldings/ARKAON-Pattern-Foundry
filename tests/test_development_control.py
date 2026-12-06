@@ -22,6 +22,7 @@ from apf.development_control import (
     mock_handoff,
     observe_processes,
     activation_scope_digest,
+    bind_execution_evidence,
     begin_delivery,
     bind_activation_approval,
     controller_capabilities,
@@ -31,6 +32,12 @@ from apf.development_control import (
     consume_activation,
     execution_module_paths,
     live_entry_decision,
+    observation_record,
+    owner_scope_allows,
+    publish_then_record,
+    ready_queue,
+    reconcile_recorded_reply,
+    separate_heartbeat,
     load_fixture_document,
     lookup_owner_approval,
     load_grant_document,
@@ -47,6 +54,7 @@ from apf.development_control import (
     status_document,
     watcher_code_version,
     watch_timeline,
+    wave_status,
 )
 from apf.development_relay import empty_queue
 
@@ -544,6 +552,116 @@ class DevelopmentControlTests(unittest.TestCase):
         self.assertEqual(len(capabilities), 12)
         self.assertEqual(sum(item["continues"] for item in capabilities), 11)
         self.assertTrue(all(item["evidence_is_not_a_claimed_state"] for item in capabilities))
+
+    def test_wave1_links_observation_dependencies_and_evidence_without_publishing(self):
+        from apf.development_relay import empty_queue, load_queue, save_queue
+
+        live = Path(os.environ["LOCALAPPDATA"]) / "ARKAON" / "development-watch-receive" / "queue.json"
+        before = live.read_bytes()
+        now = datetime(2026, 12, 6, 4, 0, tzinfo=timezone.utc)
+        stale = observation_record(query_ok=True, source="queue-file", observed_at="2026-12-06T03:00:00+00:00", now=now, poll_seconds=300)
+        self.assertEqual(stale["freshness"], "stale")
+        failed = observation_record(query_ok=False, source="process-query", observed_at="2026-12-06T03:59:00+00:00", now=now)
+        self.assertEqual(failed["freshness"], "unknown")
+        self.assertEqual(failed["query"], "failed")
+        graph = ready_queue([
+            {"task_id": "alpha", "dependencies": [], "blocked": True},
+            {"task_id": "beta", "dependencies": []},
+            {"task_id": "gamma", "dependencies": ["alpha"]},
+        ])
+        self.assertEqual(graph["ready"], ["beta"])
+        self.assertEqual(graph["held"], ["alpha", "gamma"])
+        cycle = ready_queue([
+            {"task_id": "left", "dependencies": ["right"]},
+            {"task_id": "right", "dependencies": ["left"]},
+        ])
+        self.assertFalse(cycle["accepted"])
+        self.assertEqual(cycle["ready"], [])
+        self.assertEqual(cycle["reason"], "dependency cycle")
+        heartbeat = separate_heartbeat(heartbeat_at="2026-12-06T03:00:00+00:00", evidence_at="2026-12-06T03:59:00+00:00", now=now, waiting=True)
+        self.assertEqual(heartbeat["cause"], "watcher-stall")
+        self.assertEqual(heartbeat["evidence_at"], "2026-12-06T03:59:00+00:00")
+        self.assertNotEqual(heartbeat["heartbeat_at"], heartbeat["evidence_at"])
+        approval = separate_heartbeat(heartbeat_at="2026-12-06T03:59:00+00:00", evidence_at="", now=now, waiting=True)
+        self.assertEqual(approval["cause"], "approval-wait")
+        self.assertEqual(approval["evidence_at"], "unknown")
+        queue = empty_queue()
+        calls = {"publish": 0}
+
+        def publish(_action):
+            calls["publish"] += 1
+            return 9100
+
+        def record(_queue, _reply_id):
+            raise RuntimeError("record failed")
+
+        action = {"task_id": "beta", "source_comment_id": 8800000200, "kind": "waiting"}
+        recorded = publish_then_record(queue, action, publish=publish, record=record)
+        self.assertEqual(calls["publish"], 1)
+        self.assertEqual(recorded["reply_id"], 9100)
+        self.assertIn(8800000200, queue["waiting_comments"])
+        duplicate = reconcile_recorded_reply(queue, reply_id=9100, source_comment_id=8800000200, task_id="beta")
+        self.assertTrue(duplicate["duplicate"])
+        self.assertEqual(len([item for item in queue["posted_replies"] if item["reply_id"] == 9100]), 1)
+        forged = bind_execution_evidence({"co_author": "display-only", "repository": "NurionHoldings/ARKAON-Pattern-Foundry", "branch": "feat/image-quality-guard", "head_sha": "a" * 40, "test_evidence": "passed", "test_evidence_sha256": "0" * 64})
+        self.assertFalse(forged["verified"])
+        self.assertEqual(forged["reason"], "co-author display is not execution evidence")
+        mismatch = bind_execution_evidence({"repository": "NurionHoldings/ARKAON-Pattern-Foundry", "branch": "feat/image-quality-guard", "head_sha": "a" * 40, "claimed_sha": "b" * 40, "test_evidence": "passed", "test_evidence_sha256": __import__("hashlib").sha256(b"passed").hexdigest()})
+        self.assertFalse(mismatch["verified"])
+        self.assertIn("sha mismatch", mismatch["reason"])
+        status = wave_status(observation=stale, link={"source_comment_id": 8800000200, "reply_id": 9100, "retry_count": 0}, graph=graph, heartbeat=heartbeat, evidence=forged)
+        self.assertEqual(status["ready"], ["beta"])
+        self.assertEqual(status["held"], ["alpha", "gamma"])
+        self.assertFalse(status["verified"])
+        self.assertFalse(status["execution_allowed"])
+        missing = wave_status(observation=failed, link={}, graph={"accepted": False, "reason": "dependency cycle", "ready": [], "held": []}, heartbeat={"cause": "process-query-failed"}, evidence={})
+        self.assertEqual(missing["reply_id"], "unknown")
+        self.assertEqual(missing["verified"], "unknown")
+        page = status_document({"stall": analyze_stall(queue), "process": cursor_running([]), "handoff": handoff_interface(), "host": {}, "timeline": {}, "parties": {}, "observation": failed, "wave": status})
+        self.assertIn("unknown", page)
+        self.assertIn("관측 신선도: unknown", page)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "queue.json"
+            backup = empty_queue()
+            save_queue(path, backup)
+            operator = {"operator_authenticated": True, "digest": "c" * 64}
+            observed = {"pid": 4242, "started_at": "2026-12-06T00:00:00+00:00"}
+            stopped = []
+            crashed = run_cutover(queue_path=path, backup=backup, observed=observed, expected_pid=4242, expected_started_at=observed["started_at"], operator=operator, stop=lambda pid: stopped.append(pid), start=lambda: 1, health=lambda _pid: True, crash_at="after-reserve")
+            self.assertTrue(crashed["recovered"])
+            self.assertFalse(crashed["stopped"])
+            self.assertEqual(stopped, [])
+            self.assertEqual(load_queue(path)["approval_reservations"], [])
+            terminated = []
+            failed_run = run_cutover(queue_path=path, backup=backup, observed=observed, expected_pid=4242, expected_started_at=observed["started_at"], operator=operator, stop=lambda _pid: None, start=lambda: 7070, health=lambda _pid: False, terminate=terminated.append)
+            self.assertEqual(terminated, [7070])
+            self.assertNotIn(4242, terminated)
+            self.assertFalse(failed_run["approval_consumed"])
+            reserved = run_cutover(queue_path=path, backup=backup, observed={"pid": 7777, "started_at": observed["started_at"]}, expected_pid=7777, expected_started_at=observed["started_at"], operator=operator, stop=lambda pid: stopped.append(pid), start=lambda: 1, health=lambda _pid: True, reserved_pids={7777})
+            self.assertEqual(reserved["reason"], "the reserved watcher is not stopped")
+            self.assertNotIn(7777, stopped)
+        scope = activation_scope_digest(task_id="WINDOWS-CONTROLLER-WAVE1-001", expected_pid=4242, expected_started_at="2026-12-06T00:00:00+00:00", expected_sha="a" * 40)
+        receipt = {
+            "schema_version": "apf.owner-approval-receipt/1.0",
+            "state": "OWNER_APPROVED",
+            "request_id": "WINDOWS-CONTROLLER-WAVE1-001",
+            "scope_digest": scope,
+            "approver": "operator",
+            "approved_at": "2026-12-06T03:40:00+00:00",
+            "allowed_paths": ["scripts/development-watch.py"],
+            "allowed_operations": ["RUN_TESTS"],
+        }
+        from apf.self_improvement_execution import parse_approval_receipt, record_approval
+        with tempfile.TemporaryDirectory() as directory:
+            ledger_path = Path(directory) / "owner-approvals.json"
+            parsed = parse_approval_receipt(receipt, source_commit_sha="d" * 40)
+            record_approval(ledger_path=ledger_path, receipt=parsed, expected_request_id=parsed.request_id, expected_scope_digest=scope)
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+            authenticated = lookup_owner_approval(ledger, receipt, source_commit_sha="d" * 40, expected_request_id=parsed.request_id, expected_scope_digest=scope)
+            self.assertTrue(owner_scope_allows(authenticated, receipt, path="scripts/development-watch.py", operation="RUN_TESTS")["scope_allowed"])
+            self.assertEqual(owner_scope_allows(authenticated, receipt, path="scripts/evil.py", operation="RUN_TESTS")["reason"], "approval path is outside the ledger")
+        self.assertEqual(live.read_bytes(), before)
 
 
 if __name__ == "__main__":
