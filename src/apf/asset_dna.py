@@ -63,9 +63,14 @@ def _survey_private_path(path: str) -> str | None:
     return None
 
 
-def fingerprint(path: Path) -> tuple[int, str]:
+def fingerprint(path: Path, *, expected_entry: os.stat_result | None = None) -> tuple[int, str]:
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
+        if expected_entry is not None and (
+            (before.st_dev, before.st_ino) != (expected_entry.st_dev, expected_entry.st_ino)
+            or before.st_nlink != 1
+        ):
+            raise AssetDNAError("INVENTORY_FILE_IDENTITY_CHANGED")
         digest = file_digest(stream, "sha256").hexdigest()
         after = os.fstat(stream.fileno())
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
@@ -264,7 +269,10 @@ def audit_project(
                     duplicate.add(relative)
                 seen[key] = relative
                 item = expected.get(key)
-                observed = fingerprint(path) if item is not None or observe_file is not None else None
+                observed = (
+                    fingerprint(path, expected_entry=info if strict_tree else None)
+                    if item is not None or observe_file is not None else None
+                )
                 if observed is not None and observe_file is not None:
                     observe_file(relative, observed[0], observed[1], key in tracked)
                 if item is None:

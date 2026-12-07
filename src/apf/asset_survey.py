@@ -164,8 +164,10 @@ def survey_manifest(manifest: Path, output: Path) -> dict:
         for i, left in enumerate(canonical) for right in canonical[i + 1:]
     ):
         raise AssetDNAError("OVERLAPPING_INVENTORY_ROOTS_OR_PROJECTS")
-    if strict_tree and any(
-        reparse_or_symlink(item.lstat()) for item in output.parents if item.exists() or item.is_symlink()
+    if strict_tree and (
+        not output.is_absolute() or ".." in output.parts
+        or any(reparse_or_symlink(item.lstat()) for item in (output, *output.parents)
+               if item.exists() or item.is_symlink())
     ):
         raise AssetDNAError("INVENTORY_OUTPUT_REPARSE")
     output = output.resolve()

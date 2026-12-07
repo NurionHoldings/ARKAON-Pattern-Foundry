@@ -5,7 +5,7 @@ from hashlib import sha256
 
 import pytest
 
-from apf.asset_dna import AssetCatalog, AssetDNAError
+from apf.asset_dna import AssetCatalog, AssetDNAError, fingerprint
 from apf.asset_survey import survey_manifest
 
 
@@ -80,6 +80,27 @@ def test_strict_survey_refuses_linked_asset_without_publishing(tmp_path):
     with pytest.raises(AssetDNAError, match="INVENTORY_HARDLINK_ENTRY"):
         survey_manifest(manifest, tmp_path / "output.json")
     assert not (tmp_path / "output.json").exists()
+
+
+def test_strict_survey_refuses_output_path_traversal(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "schema": "arkaon.asset-survey-roots/v1", "strict_tree": True,
+        "projects": [{"project": "test", "root": str(root), "git_root": False}],
+    }))
+    with pytest.raises(AssetDNAError, match="INVENTORY_OUTPUT_REPARSE"):
+        survey_manifest(manifest, root / ".." / "output.json")
+    assert not (tmp_path / "output.json").exists()
+
+
+def test_fingerprint_rejects_replaced_entry_before_hashing(tmp_path):
+    observed, replacement = tmp_path / "observed", tmp_path / "replacement"
+    observed.write_text("original")
+    replacement.write_text("replacement")
+    with pytest.raises(AssetDNAError, match="INVENTORY_FILE_IDENTITY_CHANGED"):
+        fingerprint(replacement, expected_entry=observed.lstat())
 
 
 def test_logical_project_uses_same_candidate_reference_and_no_extra_bytes(tmp_path):
