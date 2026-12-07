@@ -54,6 +54,7 @@ jobs:
           tests/test_improvement_permissions.py
           tests/test_orchestrator_storage.py
           tests/test_cursor_control_bridge.py
+          tests/test_cursor_round13.py
       - name: Verify offline Worker and independent loopback denial in the same LPAC fixture
         shell: pwsh
         run: |

@@ -431,21 +431,26 @@ class PilotJournal:
             result.update(verified=True, evidence={key: report.get(key) for key in (
                 "result_sha", "diff_sha256", "source_comment_id", "test_profile", "test_exit",
                 "test_log_sha256", "provider_event_sha256", "additional_cost_krw", "started_at", "ended_at",
+                "task_id", "unresolved",
             )})
         return result
 
-    def verified_agent_outbox(self) -> list[dict]:
+    def verified_agent_outbox(self, *, read_only: bool = False) -> list[dict]:
         """Revalidate signed results at export, and expose only public-safe fields."""
-        with closing(self._open()) as db:
+        if read_only and not self.path.is_file():
+            return []
+        connection = (sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+                      if read_only else self._open())
+        with closing(connection) as db:
             rows = db.execute(
-                "SELECT ordinal, task, evidence, outcome, scope, assertion, comment_id "
+                "SELECT ordinal, task, evidence, outcome, scope, assertion, comment_id, delivery_key "
                 "FROM attempt JOIN process_receipt USING(request, ordinal) JOIN approval USING(request) "
                 "LEFT JOIN result_delivery USING(request, ordinal) "
                 "WHERE request = ? AND outcome IS NOT NULL AND evidence IS NOT NULL ORDER BY ordinal",
                 (REQUEST_ID,),
             ).fetchall()
         result = []
-        for ordinal, task, evidence, outcome, raw_scope, raw_assertion, comment_id in rows:
+        for ordinal, task, evidence, outcome, raw_scope, raw_assertion, comment_id, reservation in rows:
             scope = json.loads(raw_scope)
             verify_owner(scope, json.loads(raw_assertion), credential_id=self.credential_id,
                          public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
@@ -461,14 +466,20 @@ class PilotJournal:
             ):
                 raise ActivationDenied("outbox result does not match signed process evidence")
             source = report.get("source_comment_id")
-            result.append({"ordinal": ordinal, "task_digest": task, "source_comment_id": (
+            key = sha256(_json(["asv-result-v1", digest, ordinal, task])).hexdigest()
+            if reservation is not None and reservation != key:
+                raise ActivationDenied("outbox reservation does not match signed process evidence")
+            row = {"ordinal": ordinal, "task_digest": task, "source_comment_id": (
                 source if type(source) is int and source > 0 else None
-            ), "delivery_key": sha256(_json(["asv-result-v1", digest, ordinal, task])).hexdigest(),
+            ), "delivery_key": key,
                 "comment_id": comment_id, **{
                 key: report[key]
                 for key in ("result_sha", "test_log_sha256", "provider_event_sha256",
                             "additional_cost_krw", "process_receipt_sha256")
-            }})
+            }}
+            if read_only:
+                row["delivery_reserved"] = reservation is not None
+            result.append(row)
         return result
 
     def claim_agent_delivery(self, ordinal: int, key: str) -> bool:

@@ -9,13 +9,14 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .asset_dna import _survey_private_path, exclusion, portable_key
 from .development_control import included_usage_gate
+from .development_executor import _EXECUTION_TIMEOUT_SECONDS, _cursor_argv, _task_digest
 from .development_orchestrator import TaskContract, TaskKind
 from .development_relay import parse_blocks
 from .execution_sandbox import prepare_execution_sandbox
@@ -27,6 +28,7 @@ BRIDGE_OPERATIONS = ("READ_WORKTREE", "WRITE_WORKTREE", "RUN_TESTS")
 MAX_FILE_BYTES = 1024 * 1024
 MAX_FILES = 32
 ISSUE_URL = f"https://api.github.com/repos/{REPOSITORY}/issues/191"
+UNRESOLVED = frozenset({"LPAC_NETWORK_UNPROVEN", "PROTECTED_HOST_UNPROVISIONED", "COST_CAP_UNVERIFIED"})
 
 
 class BridgeDenied(ValueError):
@@ -254,6 +256,35 @@ def assess_cost(*, provider_zero_cap_confirmed: bool, **usage) -> dict:
     }
 
 
+@dataclass(frozen=True)
+class CursorInvocationDraft:
+    argv: tuple[str, ...]
+    manifest_sha256: str
+    bundle_sha256: tuple[tuple[str, str], ...]
+    timeout_seconds: int
+    execution_allowed: bool = False
+
+
+def prepare_invocation(handoff: Handoff, workspace: Path, *, model: str, now: datetime) -> CursorInvocationDraft:
+    """Prepare but never dispatch the installed CLI command. Do not treat the hashes as trust pins."""
+    from .cli_readiness_probe import _installed_bundle
+
+    if now.utcoffset() is None or now >= _timestamp(handoff.expires_at):
+        raise BridgeDenied("HANDOFF_EXPIRED")
+    if workspace.resolve(strict=True) != workspace or not workspace.is_dir() or (workspace / ".git").exists():
+        raise BridgeDenied("WORKSPACE_IS_NOT_AN_EXPORTED_FIXTURE")
+    digest = _task_digest(workspace, str(handoff.task.task_id), handoff.task.intent_fingerprint)
+    if digest != sha256(handoff.manifest).hexdigest():
+        raise BridgeDenied("MANIFEST_BYTES_CHANGED")
+    node, entry = _installed_bundle()
+    argv = tuple(_cursor_argv(node, entry, workspace, model))
+    observed = []
+    for path in (node, entry):
+        with path.open("rb") as stream:
+            observed.append((path.name, file_digest(stream, "sha256").hexdigest()))
+    return CursorInvocationDraft(argv, digest, tuple(observed), _EXECUTION_TIMEOUT_SECONDS)
+
+
 def progress(*, control: tuple[int, bool], attempt: dict | None) -> str:
     if control[1]:
         return "EMERGENCY_HOLD"
@@ -269,7 +300,7 @@ def progress(*, control: tuple[int, bool], attempt: dict | None) -> str:
 def verification_draft(
     journal: PilotJournal, repo: Path, handoff: Handoff, result_sha: str, *,
     control: tuple[int, bool], test_exit: int, test_log_sha256: str, provider_event_sha256: str,
-    additional_cost_krw: int, started_at: str, ended_at: str,
+    additional_cost_krw: int, started_at: str, ended_at: str, unresolved: tuple[str, ...] = (),
 ) -> dict:
     """Bind independent evidence to the exact attempt and Git result; this does not sign it."""
     digest = sha256(handoff.manifest).hexdigest()
@@ -282,6 +313,8 @@ def verification_draft(
         or type(additional_cost_krw) is not int or additional_cost_krw != 0
         or not _is_hex(test_log_sha256, 64) or not _is_hex(provider_event_sha256, 64)
         or ended < started or started >= _timestamp(handoff.expires_at)
+        or not isinstance(unresolved, tuple) or any(type(code) is not str or code not in UNRESOLVED for code in unresolved)
+        or len(set(unresolved)) != len(unresolved)
     ):
         raise BridgeDenied("TEST_OR_COST_EVIDENCE_INCOMPLETE")
     changes = inspect_changes(repo, handoff, result_sha)
@@ -292,7 +325,8 @@ def verification_draft(
         "diff_sha256": changes["diff_sha256"], "test_profile": handoff.profile, "test_exit": test_exit,
         "test_log_sha256": test_log_sha256, "provider_event_sha256": provider_event_sha256,
         "additional_cost_krw": additional_cost_krw, "source_comment_id": handoff.candidate.comment_id,
-        "started_at": started.isoformat(), "ended_at": ended.isoformat(),
+        "started_at": started.isoformat(), "ended_at": ended.isoformat(), "task_id": str(handoff.task.task_id),
+        "unresolved": sorted(unresolved),
     }
 
 
@@ -319,6 +353,57 @@ def prepare_review(
             {**file, "commit_sha": changes["result_sha"], "permanent_id": None} for file in changes["files"]
         ], lesson_codes=["SIGNED_SCOPE_AND_DIFF_VERIFIED", "CANDIDATES_ONLY_NO_REGISTRATION"])
     return report
+
+
+def prepare_delivery_draft(
+    journal: PilotJournal, repo: Path, handoff: Handoff, *, control: tuple[int, bool],
+) -> dict:
+    """Preview a canonical report bound to the existing signed outbox identity. No carrier."""
+    review = prepare_review(journal, repo, handoff, control=control)
+    if review["state"] != "VERIFIED_REVIEW_DRAFT":
+        raise BridgeDenied("INDEPENDENT_APPROVAL_REQUIRED")
+    attempt = review["attempt"]
+    evidence = attempt["evidence"]
+    changes = review["changes"]
+    unresolved = evidence.get("unresolved")
+    if (
+        evidence.get("task_id") != str(handoff.task.task_id) or not isinstance(unresolved, list)
+        or any(type(code) is not str or code not in UNRESOLVED for code in unresolved)
+        or len(set(unresolved)) != len(unresolved)
+    ):
+        raise BridgeDenied("INCOMPLETE_SIGNED_DELIVERY_EVIDENCE")
+    rows = [item for item in journal.verified_agent_outbox(read_only=True) if item["ordinal"] == attempt["ordinal"]]
+    if len(rows) != 1:
+        raise BridgeDenied("OUTBOX_EVIDENCE_REQUIRED")
+    row = rows[0]
+    if (
+        row["task_digest"] != sha256(handoff.manifest).hexdigest()
+        or row["source_comment_id"] != handoff.candidate.comment_id
+        or row["result_sha"] != changes["result_sha"]
+        or row["test_log_sha256"] != evidence["test_log_sha256"]
+        or row["process_receipt_sha256"] != attempt["process_receipt_sha256"]
+        or row["provider_event_sha256"] != evidence["provider_event_sha256"]
+        or type(row["additional_cost_krw"]) is not int or row["additional_cost_krw"] != 0
+        or type(evidence.get("test_exit")) is not int or evidence["test_exit"] != 0
+    ):
+        raise BridgeDenied("OUTBOX_EVIDENCE_MISMATCH")
+    payload = {
+        "schema": "arkaon.cursor-result/1", "task_id": review["task_id"],
+        "source_comment_id": review["source_comment_id"], "base_sha": changes["base_sha"],
+        "result_sha": changes["result_sha"], "diff_sha256": changes["diff_sha256"],
+        "changed_files": changes["files"],
+        "test": {"profile": evidence["test_profile"], "exit_code": 0, "sha256": row["test_log_sha256"]},
+        "additional_cost_krw": 0, "provider_evidence_sha256": row["provider_event_sha256"],
+        "unresolved": unresolved, "attempt_id": attempt["run_id"], "delivery_key": row["delivery_key"],
+    }
+    state = "CONFIRMED" if row["comment_id"] is not None else (
+        "AWAITING_RECONCILIATION" if row["delivery_reserved"] else "DRAFT"
+    )
+    return {
+        "state": state,
+        "comment_id": row["comment_id"], "payload": payload, "payload_sha256": sha256(_encoded(payload)).hexdigest(),
+        "automatic_delivery_allowed": False, "sent": 0,
+    }
 
 
 def prepare_rework(
