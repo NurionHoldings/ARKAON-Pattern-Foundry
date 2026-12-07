@@ -391,6 +391,49 @@ class PilotJournal:
                 raise ActivationDenied("no unverified attempt")
             db.commit()
 
+    def bridge_checkpoint(self, task_digest: str, intent_digest: str) -> dict | None:
+        """Read a scope-bound attempt without creating tables or claiming delivery."""
+        if not self.path.is_file():
+            return None
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            row = db.execute(
+                "SELECT scope, assertion, ordinal, evidence, outcome FROM approval "
+                "JOIN attempt USING(request) LEFT JOIN process_receipt USING(request, ordinal) "
+                "WHERE request = ? AND task = ?", (REQUEST_ID, task_digest),
+            ).fetchone()
+        if row is None:
+            return None
+        raw_scope, raw_assertion, ordinal, stored, outcome = row
+        scope = json.loads(raw_scope)
+        verify_owner(scope, json.loads(raw_assertion), credential_id=self.credential_id,
+                     public_key_der=self.public_key_der, now=_utc(scope["started_at"]))
+        if scope.get("intent_digest") != intent_digest or scope["task_digests"] != [task_digest]:
+            raise ActivationDenied("bridge scope requires a separate single-attempt approval")
+        digest = challenge(scope).hex()
+        process = json.loads(outcome) if outcome is not None else {}
+        result = {
+            "run_id": sha256(_json(["cursor-control-bridge/v1", digest, ordinal, task_digest])).hexdigest(),
+            "scope": digest, "process_receipt_sha256": sha256(outcome).hexdigest() if outcome is not None else None,
+            "ordinal": ordinal, "receipt_status": process.get("status"), "exit_code": process.get("exit_code"),
+            "elapsed_ms": process.get("elapsed_ms"), "verified": False,
+        }
+        if stored is not None:
+            evidence = json.loads(stored)
+            report = evidence["report"]
+            self._verify_result_signature(report, bytes.fromhex(evidence["signature"]))
+            if (
+                outcome is None or process["status"] != "exited" or report.get("scope") != digest
+                or report.get("ordinal") != ordinal or report.get("task") != task_digest
+                or report.get("process_receipt_sha256") != sha256(outcome).hexdigest()
+            ):
+                raise ActivationDenied("bridge result differs from the signed attempt")
+            result.update(verified=True, evidence={key: report.get(key) for key in (
+                "result_sha", "diff_sha256", "source_comment_id", "test_profile", "test_exit",
+                "test_log_sha256", "provider_event_sha256", "additional_cost_krw", "started_at", "ended_at",
+            )})
+        return result
+
     def verified_agent_outbox(self) -> list[dict]:
         """Revalidate signed results at export, and expose only public-safe fields."""
         with closing(self._open()) as db:
