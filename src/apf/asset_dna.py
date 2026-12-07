@@ -51,6 +51,18 @@ def reparse_or_symlink(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
+def _survey_private_path(path: str) -> str | None:
+    parts = portable_key(path).split("/")
+    if any(
+        name in {".netrc", "_netrc", ".npmrc", ".pypirc", "tokens", "personal", "personal-data", "id_rsa", "id_ed25519"}
+        or re.match(r"(?:auth|credentials?|tokens?|secrets?|passwords?|private[-_]keys?)(?:\.[^.]+)?$", name)
+        or name.endswith((".kdbx", ".ppk"))
+        for name in parts
+    ):
+        return "credential or personal material; excluded before reading"
+    return None
+
+
 def fingerprint(path: Path) -> tuple[int, str]:
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
@@ -195,6 +207,7 @@ def audit_project(
     root: Path, project: str, records: tuple[AssetIdentity, ...], *,
     tracked_paths: frozenset[str], exclusions: Mapping[str, str] | None = None,
     observe_file: Callable[[str, int, str, bool], None] | None = None,
+    strict_tree: bool = False,
 ) -> AssetAudit:
     """Scan hidden and untracked files too. Supply git index paths separately from filesystem inventory."""
     excluded, errors, seen = {}, set(), {}
@@ -219,28 +232,39 @@ def audit_project(
             with os.scandir(directory) as entries:
                 listing = list(entries)
         except OSError:
+            if strict_tree:
+                raise
             errors.add(prefix or ".")
             return
         for entry in listing:
             relative = f"{prefix}/{entry.name}" if prefix else entry.name
             try:
                 key = portable_key(relative)
-                reason = exclusion(relative) or custom.get(key)
+                reason = exclusion(relative) or custom.get(key) or (_survey_private_path(relative) if strict_tree else None)
                 if reason:
                     excluded[relative] = reason
                     continue
-                info = entry.stat(follow_symlinks=False)
+                path = Path(entry.path)
+                # Windows DirEntry.stat does not populate st_nlink.
+                info = path.lstat() if strict_tree else entry.stat(follow_symlinks=False)
                 if reparse_or_symlink(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    if strict_tree:
+                        raise AssetDNAError("INVENTORY_UNSAFE_TREE_ENTRY")
                     excluded[relative] = "link, reparse point or non-regular file"
                     continue
+                if strict_tree:
+                    if not path.resolve(strict=True).is_relative_to(root):
+                        raise AssetDNAError("INVENTORY_PATH_ESCAPED_ROOT")
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+                        raise AssetDNAError("INVENTORY_HARDLINK_ENTRY")
                 if stat.S_ISDIR(info.st_mode):
-                    scan(Path(entry.path), relative)
+                    scan(path, relative)
                     continue
                 if key in seen:
                     duplicate.add(relative)
                 seen[key] = relative
                 item = expected.get(key)
-                observed = fingerprint(Path(entry.path)) if item is not None or observe_file is not None else None
+                observed = fingerprint(path) if item is not None or observe_file is not None else None
                 if observed is not None and observe_file is not None:
                     observe_file(relative, observed[0], observed[1], key in tracked)
                 if item is None:
@@ -251,6 +275,8 @@ def audit_project(
                 ):
                     drift.add(relative)
             except (OSError, AssetDNAError):
+                if strict_tree:
+                    raise
                 errors.add(relative)
 
     root = root.absolute()
@@ -262,9 +288,13 @@ def audit_project(
             broken.add(row.relative_path)
     missing = {expected[key].relative_path for key in expected.keys() - seen.keys()}
     # A missing tracked file must not disappear simply because it has no asset entry yet.
-    missing.update(path for path in tracked_paths if portable_key(path) not in seen and not omission(path, custom))
+    missing.update(
+        path for path in tracked_paths
+        if portable_key(path) not in seen and not omission(path, custom)
+        and not (strict_tree and _survey_private_path(path))
+    )
     for path in tracked_paths:
-        if portable_key(path) not in seen and omission(path, custom):
+        if portable_key(path) not in seen and (omission(path, custom) or (strict_tree and _survey_private_path(path))):
             excluded.setdefault(path, "tracked file under a documented exclusion")
     return AssetAudit(
         tuple(sorted(unmatched)), tuple(sorted(missing)), tuple(sorted(duplicate)), tuple(sorted(drift)),

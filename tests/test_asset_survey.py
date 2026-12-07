@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from hashlib import sha256
 
@@ -63,3 +64,38 @@ def test_survey_without_ledger_does_not_infer_zero_registrations(tmp_path):
     result = survey_manifest(manifest, tmp_path / "output.json")["projects"][0]
     assert result["registered_serials_found"] is None
     assert not result["ledger_snapshot_supplied"]
+
+
+def test_strict_survey_refuses_linked_asset_without_publishing(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    outside = tmp_path / "private.txt"
+    outside.write_bytes(b"must not hash")
+    os.link(outside, root / "linked.txt")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "schema": "arkaon.asset-survey-roots/v1", "strict_tree": True,
+        "projects": [{"project": "test", "root": str(root), "git_root": False}],
+    }))
+    with pytest.raises(AssetDNAError, match="INVENTORY_HARDLINK_ENTRY"):
+        survey_manifest(manifest, tmp_path / "output.json")
+    assert not (tmp_path / "output.json").exists()
+
+
+def test_logical_project_uses_same_candidate_reference_and_no_extra_bytes(tmp_path):
+    root = tmp_path / "foundry"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "broker.py").write_bytes(b"candidate")
+    manifest = tmp_path / "view.json"
+    manifest.write_text(json.dumps({
+        "schema": "arkaon.asset-survey-roots/v1", "strict_tree": True,
+        "projects": [{"project": "Foundry", "root": str(root), "git_root": False}],
+        "logical_candidate_views": [{"project": "Supervisor", "source_project": "Foundry", "prefixes": ["scripts"]}],
+    }))
+    report = survey_manifest(manifest, tmp_path / "candidate.json")
+    assert report["measured_transfer_payload_bytes"] == 9
+    assert report["logical_candidate_views"] == [{
+        "project": "Supervisor", "source_project": "Foundry", "allocated_new_asset_ids": 0,
+        "added_transfer_bytes": 0, "candidate_refs": [{"project": "Foundry", "relative_path": "scripts/broker.py"}],
+    }]
