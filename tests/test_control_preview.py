@@ -57,8 +57,11 @@ def test_rc10_shows_counts_without_inferring_running_or_leaking_unknown_values()
                                                          "base_sha": "b" * 40, "expires_at": "2026-12-09T01:00:00+00:00"},
         }}}},
         inventory=_survey(), native={"halted": True, "unresolved": 1},
-        projects={REPO: {"head": head, "development": "blocked", "blocking_reason": "WSASTARTUP_RETURN_10107",
-                         "tests_passed": 134, "tests_failed": 1, "actual_paid_krw": 0}},
+        projects={
+            REPO: {"head": head, "development": "blocked", "blocking_reason": "WSASTARTUP_RETURN_10107",
+                   "tests_passed": 134, "tests_failed": 1, "actual_paid_krw": 0},
+            "NurionHoldings/topgunkorea": {"development": "passed"},
+        },
         now=datetime(2026, 12, 8, tzinfo=UTC),
     )
     row = next(row for row in result["projects"] if row["repository"] == REPO)
@@ -67,3 +70,4 @@ def test_rc10_shows_counts_without_inferring_running_or_leaking_unknown_values()
     assert row["asset_count"] == 2 and row["reported_paid_krw"] == 0
     assert result["native"]["unresolved"] == 1 and not result["execution_allowed"] and not result["sent"]
     assert "secret-value" not in repr(result)
+    assert len(result["projects"]) == 3 and "topgunkorea" not in repr(result)

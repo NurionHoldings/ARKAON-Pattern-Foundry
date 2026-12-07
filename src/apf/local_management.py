@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from .asset_survey import SUMMARY_PROJECTS
-from .development_relay import ALLOWED_BRANCHES
 
 KNOWN_STATUS = {"pending", "in-progress", "blocked", "failed", "passed", "partial", "unknown"}
 KNOWN_REASON = {"NATIVE_EMERGENCY_HOLD", "WSASTARTUP_RETURN_10107", "LOCAL_APPROVAL_REQUIRED",
@@ -39,7 +38,7 @@ def management_snapshot(*, candidates: dict, inventory: dict, projects: dict, na
         else {}
     )
     rows = []
-    for repo in sorted(ALLOWED_BRANCHES):
+    for repo in sorted(SUMMARY_PROJECTS):
         state = projects.get(repo, {})
         assets = measured.get(SUMMARY_PROJECTS.get(repo), {})
         awaiting = [item for item in pending.values() if item.get("state") == "awaiting-local-approval"
