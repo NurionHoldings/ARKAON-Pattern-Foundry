@@ -75,6 +75,15 @@ NOW = datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)
 
 
 class DevelopmentControlTests(unittest.TestCase):
+    def reserved_watcher_fixture(self):
+        """Exercise the production path layout without touching the actual watcher."""
+        appdata = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        live = appdata / "ARKAON" / "development-watch-receive"
+        live.mkdir(parents=True)
+        (live / "watcher.pid").write_bytes(b"22348\n")
+        (live / "queue.json").write_text(json.dumps(empty_queue()), encoding="utf-8")
+        return appdata, live
+
     def test_process_response_and_progress_stay_separate(self):
         observed = cursor_running(["Cursor.exe", "python.exe"])
         self.assertTrue(observed["cursor_process_running"])
@@ -422,7 +431,7 @@ class DevelopmentControlTests(unittest.TestCase):
     def test_fixture_null_and_forged_grant_do_not_touch_the_live_watcher(self):
         repo = Path(__file__).resolve().parents[1]
         script = repo / "scripts" / "development-watch.py"
-        live = Path(os.environ["LOCALAPPDATA"]) / "ARKAON" / "development-watch-receive"
+        appdata, live = self.reserved_watcher_fixture()
         pid_before = (live / "watcher.pid").read_bytes()
         queue_before = (live / "queue.json").read_bytes()
         with tempfile.TemporaryDirectory() as directory:
@@ -434,6 +443,7 @@ class DevelopmentControlTests(unittest.TestCase):
             fixture.write_text("null", encoding="ascii")
             state = root / "state"
             env = os.environ.copy()
+            env["LOCALAPPDATA"] = str(appdata)
             env["ARKAON_GH"] = str(fake)
             env["PYTHONPATH"] = str(repo / "src")
             env["PYTHONIOENCODING"] = "utf-8"
@@ -569,7 +579,8 @@ class DevelopmentControlTests(unittest.TestCase):
     def test_wave1_links_observation_dependencies_and_evidence_without_publishing(self):
         from apf.development_relay import empty_queue, load_queue, save_queue
 
-        live = Path(os.environ["LOCALAPPDATA"]) / "ARKAON" / "development-watch-receive" / "queue.json"
+        _, reserved = self.reserved_watcher_fixture()
+        live = reserved / "queue.json"
         before = live.read_bytes()
         now = datetime(2026, 12, 6, 4, 0, tzinfo=timezone.utc)
         stale = observation_record(query_ok=True, source="queue-file", observed_at="2026-12-06T03:00:00+00:00", now=now, poll_seconds=300)

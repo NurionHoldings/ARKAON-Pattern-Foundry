@@ -1,6 +1,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 
@@ -16,6 +17,7 @@ from apf.native_guard_handoff import (
     inspect_proposal,
     link_test_evidence,
 )
+from scripts import inspect_native_guard_v1_delivery as delivery
 
 BRANCH = "feat/image-quality-guard"
 REPO = "NurionHoldings/ARKAON-Pattern-Foundry"
@@ -126,3 +128,29 @@ def test_support_attachment_rechecks_source_and_leaves_contract_unchanged(payloa
             bind_support_reference(task, saved=saved, fetched_comment=changed, **field)
     with pytest.raises(HandoffDenied, match="SUPPORT_PROVENANCE_MISMATCH"):
         bind_support_reference(task, saved=saved, fetched_comment=comment, **(field | {"branch": "main"}))
+
+
+@pytest.mark.parametrize("change", ["none", "archive", "member", "duplicate"])
+def test_guard_delivery_checks_bytes_without_import_or_extraction(tmp_path, monkeypatch, change):
+    module = b"raise RuntimeError('must not import this fixture')\n"
+    tests = b"# fixture only\n"
+    path = tmp_path / "delivery.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("payload/native_guard.py", module)
+        archive.writestr("tests/test_native_guard.py", tests)
+        if change == "duplicate":
+            archive.writestr("another/native_guard.py", module)
+    if change != "archive":
+        monkeypatch.setattr(delivery, "ARCHIVE_SHA256", sha256(path.read_bytes()).hexdigest())
+    monkeypatch.setattr(delivery, "MEMBER_SHA256", {
+        "native_guard.py": sha256(module).hexdigest(),
+        "test_native_guard.py": sha256(b"changed" if change == "member" else tests).hexdigest(),
+    })
+    if change == "none":
+        result = delivery.inspect_delivery(path)
+        assert result["members"] == delivery.MEMBER_SHA256
+        assert result["execution_allowed"] is result["fixed_guard_revision_verified"] is False
+    else:
+        with pytest.raises(ValueError):
+            delivery.inspect_delivery(path)
+    assert list(tmp_path.iterdir()) == [path]
