@@ -23,7 +23,9 @@ try {
 Move-Item -LiteralPath (Join-Path $dist 'arkaon-native-host') -Destination $hostPath
 $worker = Join-Path $hostPath 'sandbox-worker.exe'
 & (Join-Path $PSScriptRoot 'build_native_windows_worker.ps1') -Output $worker
+$probe = Join-Path $hostPath 'isolation-probe.exe'
+& (Join-Path $PSScriptRoot 'build_native_windows_worker.ps1') -Output $probe -Kind NetworkProbe
 
 $archive = Join-Path $outputPath 'arkaon-native-windows-v1.zip'
 Compress-Archive -LiteralPath $hostPath -DestinationPath $archive
-Get-FileHash -Algorithm SHA256 -LiteralPath $archive,(Join-Path $hostPath 'arkaon-native-host.exe'),$worker
+Get-FileHash -Algorithm SHA256 -LiteralPath $archive,(Join-Path $hostPath 'arkaon-native-host.exe'),$worker,$probe

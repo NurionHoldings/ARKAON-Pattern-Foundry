@@ -53,11 +53,14 @@ jobs:
           tests/test_worker_runtime.py
           tests/test_improvement_permissions.py
           tests/test_orchestrator_storage.py
-      - name: Run fixed Windows Worker in an isolated test AppContainer
+      - name: Verify offline Worker and independent loopback denial in the same LPAC fixture
         shell: pwsh
         run: |
           $worker = Join-Path $env:RUNNER_TEMP 'native-control-worker.exe'
+          $probe = Join-Path $env:RUNNER_TEMP 'native-control-isolation-probe.exe'
           & ./scripts/build_native_windows_worker.ps1 -Output $worker
+          & ./scripts/build_native_windows_worker.ps1 -Output $probe -Kind NetworkProbe
+          Get-FileHash -Algorithm SHA256 -LiteralPath $worker,$probe
           $env:PYTHONPATH = '.;src'
-          python -c 'from pathlib import Path; import json,sys; from scripts.native_windows_host import _network_diagnostics, _self_test; p=Path(sys.argv[1]); print(json.dumps(_network_diagnostics(p),sort_keys=True),flush=True); print(_self_test(p))' $worker
+          python -c 'from pathlib import Path; import json,sys; from scripts.native_windows_host import _self_test; result=_self_test(Path(sys.argv[1]), Path(sys.argv[2])); print(json.dumps(result,sort_keys=True),flush=True); sys.exit(0 if result["network_policy_passed"] else 1)' $worker $probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

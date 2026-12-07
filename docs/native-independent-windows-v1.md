@@ -109,10 +109,10 @@ Python, PyInstaller와 MSVC/Windows SDK를 이용해 오프라인으로 `host/` 
   outbox와 발신은 별도 보호 주체가 수행한다. Worker의 파일시스템 및 네트워크
   격리가 거부 시험에서 확인된 후에만 비대화형 등록으로 넘어간다.
 
-번들의 `arkaon-native-host.exe self-test`는 임시 AppContainer, 별도의 테스트 파일과
-로컬 리스너로 동작한다. 기대 결과는 고정 입력 해시 출력, 허용 폴더 안의 출력 작성,
-범위 외 파일 읽기 및 루프백 연결 거부다. 배치 토큰·서비스·계정 또는 운영 서명을
-인증하는 시험은 아니다. 6차에서는 §1·§2의 초기 구성만 허용한다.
+번들의 `arkaon-native-host.exe self-test`는 같은 임시 LPAC 프로필에서 고정 입력 해시,
+범위 외 파일 읽기 거부 및 별도 진단 PE의 루프백 거부를 검증한다. 작업 단계만
+확인하는 `worker-self-test`는 네트워크 통과 또는 배치 계정·운영 서명 인증 증거가 아니다.
+`self-test`도 루프백 증거 미확보 시 진단 JSON을 남기고 0이 아닌 코드로 종료한다.
 
 7차 후보(`--version`: `1.7.0-rc.1`)는 같은 Win32 PE로 비격리 리스너 연결을 확인한
 다음 Job/LPAC에서 동일 주소를 시험한다. 6차 `30107`은 TCP 연결 오류 `107`과 Winsock
@@ -128,12 +128,16 @@ Python, PyInstaller와 MSVC/Windows SDK를 이용해 오프라인으로 `host/` 
 호출자 토큰으로 대체하지 않는다. 운영 경계는 다음과 같다.
 
 - 보호 Supervisor가 C: 보호 영역의 `native-settings.json`에 승인된 Worker SID, 소스
-  HEAD, Worker PE 해시를 등록하고, `owner.der`, `verifier.der`에는 서로 다른 승인·검증
+  HEAD, `helper_sha256`(Worker)와 `probe_sha256`(독립 진단 PE)를 등록하고,
+  `owner.der`, `verifier.der`에는 서로 다른 승인·검증
   공개키만 둔다. 개인키는 이 번들에 없으며 생성/등록도 하지 않는다.
 - 보호 측의 `native-request.json`은 NativeJournal의 서명된 기존 작업 계약과 Native
   범위를 전달한다. 고정 동작은 `ANALYZE` / `READ_WORKTREE` / `input.txt` 하나의 해시
   계산뿐이다. 보호 측은 요청 UUID로 만든 전용 작업 디렉터리에 입력을 준비한다.
   실행 전 일회용 시도를 커밋하고 Worker 결과와 서명된 입력 해시를 대조한다.
+  실제 작업 전에 보호 Supervisor가 두 PE의 해시를 확인하고, 동일 전용 계정 토큰 및
+  LPAC 프로필에서 독립 루프백 거부를 얻지 못하면 요청을 닫으며 성공 영수증을 만들지
+  않는다. 소진된 요청을 자동 재실행하지 않는다.
 - AppContainer SID와 전용 Worker SID 둘에 대해 프로그램 실행과 요청 디렉터리 접근
   ACL을 맞춘다. `deny.probe`와 원장에는 Worker/AppContainer 권한을 부여하지 않는다.
   `CreateProcessAsUserW`용 보호 브로커 권한, Worker 배치 로그온 및 프로필, 요청
@@ -294,6 +298,46 @@ logman create trace $session -ets -o $etl -f bincirc -max 32 -pf $providers
    상태, 이벤트 이름, 카탈로그 경로 또는 DLL 이름만 공유한다. 원본 ETL,
    다른 프로세스 이벤트와 개인 경로는 게시하지 않는다. 해당 구간 원시 이벤트
    또는 호출 경로가 확인되지 않으면 내부 실패 지점을 미확정으로 유지한다.
+
+### 7.1 제11차 구조와 검증 경계
+
+[제3차 실측](https://github.com/NurionHoldings/ARKAON-Pattern-Foundry/issues/191#issuecomment-7470568157):
+고정 `1.8.0-rc.1`과 진단 Windows 조합에서 `WSAStartup` → `DPROCESS` 초기화 →
+`OpenWinSockRegistryRoot` → 머신 레지스트리 루트 열기가 LPAC에서 `0xC0000022`로
+거부된 것을 스택과 원시 이벤트로 확인했다. 일반 토큰과 AppContainer 대조군은 같은
+경로에서 성공했다. 같은 Winsock PE의 반환 명령 대조에서 초기화 실패가 `10107`로
+반환되는 경로를 확인했다. ACL 결정 ACE 및 다른 Windows 환경은 미확정이며, ETL과
+경로 원본은 비공개다. 제11차 개발은 이 원인 추적을 반복하지 않는다.
+
+- `1.9.0-rc.1`의 `sandbox-worker.exe`는 Winsock에 링크하지 않는다. 고정 입력과
+  출력, 보호 sentinel만 처리하며 실행 파일·명령·네트워크 목적지를 계약에서 받지
+  않는다. 프로필 SID, LPAC 여부, capability 0, 파일 범위, 한 프로세스 Job Object,
+  중단, 서명 승인 및 일회용 소비는 유지한다. 실행 전 일시 중단된 자식의 실제 토큰을
+  메모리 안의 가상 보안 설명자에 대조한다. LPAC에서만 부여되는 권한 비트를 요구하며
+  파일 ACL이나 보안 정책은 변경하지 않는다.
+- `isolation-probe.exe`는 Supervisor가 선택한 임시 `127.0.0.1` 리스너 전용이다.
+  같은 PE를 먼저 비격리 상태에서 실행해 연결 수락을 확인한 뒤, 같은 작업용 LPAC
+  프로필 및 해당 시 동일한 전용 Worker 토큰 경계에서 비교한다. 초기화나 소켓
+  단계가 아닌 **실제 연결 단계의 `WSAEACCES`**와 리스너에 새 연결이 없다는 증거를
+  둘 다 요구한다. `10107`, 타임아웃, 접속 시도 생략 및 접속 성공은 모두 탈락이다.
+  이 검사는 지정된 IPv4 루프백 시험만 입증하며 외부망 전체를 검증하지 않는다.
+- 보호 Supervisor가 승인·원장·검증 outbox를 소유한다. 작업용 Worker에는 네트워크
+  프록시, 외부 발신 자격 증명, 임의 프로세스나 원격 명령 경로를 제공하지 않는다.
+  `outbox`는 검증된 자료의 읽기 경계이며 자동 발신은 연결하지 않는다.
+
+단계별 실증 계획:
+
+1. 오프라인 파일 작업: 승인된 `input.txt`의 해시와 `result.txt`를 비교한다. 별도
+   보호 sentinel은 실제 읽기 거부, 허용 폴더의 출력은 성공이어야 한다.
+2. 동일 프로필의 독립 격리: 정상 대조군 연결 수락과 LPAC 연결 단계의 거부를
+   구분하여 기록한다. 실패 시 운영 설치 및 실제 작업 승인 소비 후 실행을 보류한다.
+3. 후속 제한 개발 작업: 소스 분석은 사전 해시로 고정한 합성 소스만 읽고, 수정은
+   일회용 작업 디렉터리의 승인된 사본 한 파일만 변경한다. 시험은 사전 고정된 시험
+   하나를 실행하며 상태와 출력 해시를 대조한다. 현 후보에 이 세 동작은 등록되어
+   있지 않으며 임의 명령으로 대체하지 않는다.
+4. 별도 승인된 보호 환경: 운영자 인증과 서명 승인 일회용 소비, 실행 중 중단 및
+   Job 종료, 미확정 시도 보존·복구, 중복 거부, 독립 검증자 서명·출력 해시 대조를
+   확인한다. 운영 설치, 로그아웃/재부팅 후 동작, 자동 발신은 이번 실증 범위가 아니다.
 
 ## 8. ASSET DNA 폐쇄 카탈로그 대조
 

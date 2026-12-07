@@ -13,7 +13,7 @@ from uuid import uuid4
 from .native_supervisor_gate import NativeDenied
 from .native_windows_job_probe import _ExtendedLimits
 
-HOST_VERSION = "1.8.0-rc.1"
+HOST_VERSION = "1.9.0-rc.1"
 
 
 class _SIDAndAttributes(c.Structure):
@@ -60,7 +60,10 @@ def _require(value):
 
 
 def worker_exit_reason(code: int) -> str:
-    stage = {1: "WSASTARTUP_RETURN", 2: "SOCKET_WSALASTERROR", 3: "CONNECT_WSALASTERROR"}.get(code >> 16)
+    stage = {
+        1: "WSASTARTUP_RETURN", 2: "SOCKET_WSALASTERROR",
+        3: "CONNECT_WSALASTERROR", 4: "PROBE_WAIT_WSALASTERROR",
+    }.get(code >> 16)
     if stage is not None:
         return f"{stage}_{code & 0xFFFF}"
     return f"WORKER_UNVERIFIED_{code}"
@@ -121,6 +124,42 @@ class WindowsContainer:
     def token_sid(self, token) -> str:
         raw = self._info(token, 1)
         return self._sid_string(_SIDAndAttributes.from_buffer(raw).sid)
+
+    def _package_access(self, token) -> int:
+        # Use the actual suspended child's token against an in-memory descriptor,
+        # not TokenIsLessPrivilegedAppContainer, which Win32 rejects on some builds.
+        # AppContainer must grant bit 1 only; LPAC must grant bit 2 only.
+        convert = _function(
+            self.a, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            [w.LPCWSTR, w.DWORD, c.POINTER(c.c_void_p), c.c_void_p],
+        )
+        duplicate = _function(self.a, "DuplicateToken", [w.HANDLE, c.c_int, c.POINTER(w.HANDLE)])
+        access_check = _function(
+            self.a, "AccessCheck",
+            [c.c_void_p, w.HANDLE, w.DWORD, c.c_void_p, c.c_void_p,
+             c.POINTER(w.DWORD), c.POINTER(w.DWORD), c.POINTER(w.BOOL)],
+        )
+        descriptor, impersonation = c.c_void_p(), w.HANDLE()
+        try:
+            _require(convert(
+                "O:SYG:SYD:(A;;0x3;;;WD)(A;;0x1;;;S-1-15-2-1)(A;;0x2;;;S-1-15-2-2)",
+                1, c.byref(descriptor), None,
+            ))
+            _require(duplicate(token, 2, c.byref(impersonation)))  # SecurityImpersonation
+            mapping = (w.DWORD * 4)()
+            privileges = c.create_string_buffer(256)
+            length = w.DWORD(c.sizeof(privileges))
+            granted, allowed = w.DWORD(), w.BOOL()
+            _require(access_check(
+                descriptor, impersonation, 0x02000000, mapping, privileges,
+                c.byref(length), c.byref(granted), c.byref(allowed),  # MAXIMUM_ALLOWED
+            ))
+            return granted.value if allowed.value else 0
+        finally:
+            if impersonation.value:
+                self.close(impersonation)
+            if descriptor.value:
+                self.local_free(descriptor)
 
     def reject_loopback_exemption(self, profile) -> None:
         firewall = c.WinDLL("firewallapi", use_last_error=True, winmode=0x800)
@@ -233,16 +272,26 @@ class WindowsContainer:
             delete(data)
 
     def run_fixed(
-        self, helper: Path, worktree: Path, sentinel: Path, port: int, profile, *,
+        self, helper: Path, worktree: Path, sentinel: Path, profile, *,
         worker_token=None, expected_sid: str | None = None,
         stop_requested: Callable[[], bool] = lambda: False,
     ) -> None:
         code = self._run(
-            helper, worktree, str(sentinel), port, profile, lpac=True, worker_token=worker_token,
+            helper, worktree, "--local-work", str(sentinel), profile, lpac=True, worker_token=worker_token,
             expected_sid=expected_sid, stop_requested=stop_requested,
         )
         if code:
             raise NativeDenied(worker_exit_reason(code))
+
+    def isolation_control(
+        self, probe: Path, worktree: Path, port: int, profile, *,
+        worker_token=None, expected_sid: str | None = None,
+        stop_requested: Callable[[], bool] = lambda: False,
+    ) -> int:
+        return self._run(
+            probe, worktree, "--local-network-isolation", str(port), profile, lpac=True,
+            worker_token=worker_token, expected_sid=expected_sid, stop_requested=stop_requested,
+        )
 
     def diagnostic_control(self, helper: Path, worktree: Path, port: int, *, lpac: bool) -> int:
         """One synthetic process under a fresh temporary profile, never a production task."""
@@ -250,12 +299,14 @@ class WindowsContainer:
             fixture_acl(helper, sid_text, "RX")
             fixture_acl(worktree, sid_text, "(OI)(CI)(M)")
             fixture_acl(helper.parent, sid_text, "RX")
-            return self._run(helper, worktree, "--local-network-diagnostics", port, sid, lpac=lpac)
+            return self._run(helper, worktree, "--local-network-diagnostics", str(port), sid, lpac=lpac)
 
     def _run(
-        self, helper: Path, worktree: Path, argument: str, port: int, profile, *, lpac: bool,
+        self, helper: Path, worktree: Path, argument: str, parameter: str, profile, *, lpac: bool,
         worker_token=None, expected_sid: str | None = None, stop_requested: Callable[[], bool] = lambda: False,
     ) -> int:
+        if (worker_token is None) != (expected_sid is None):
+            raise NativeDenied("WORKER_TOKEN_BINDING_INCOMPLETE")
         if not lpac and (worker_token is not None or argument != "--local-network-diagnostics"):
             raise NativeDenied("DIAGNOSTIC_CONTROL_ONLY")
         self.reject_loopback_exemption(profile)
@@ -281,7 +332,7 @@ class WindowsContainer:
             limits.basic.active = 1
             _require(set_job(job, 9, c.byref(limits), c.sizeof(limits)))
             with self._attributes(profile, lpac=lpac) as startup:
-                cmd = c.create_unicode_buffer(subprocess.list2cmdline([str(helper), argument, str(port)]))
+                cmd = c.create_unicode_buffer(subprocess.list2cmdline([str(helper), argument, parameter]))
                 # Only this fixed PE receives arguments. No shell or inherited handles/environment.
                 system = c.create_unicode_buffer(32768)
                 windows_dir = _function(self.k, "GetWindowsDirectoryW", [w.LPWSTR, w.DWORD], w.DWORD)
@@ -314,13 +365,14 @@ class WindowsContainer:
                     _require(start(worker_token, *parameters))
             _require(assign(job, info.process))
             assigned = True
-            _require(open_token(info.process, 8, c.byref(child)))
+            _require(open_token(info.process, 8 | 2, c.byref(child)))  # TOKEN_QUERY | TOKEN_DUPLICATE
             raw_sid = self._info(child, 31)
             app_sid = c.c_void_p.from_buffer(raw_sid).value
             if (
                 not w.DWORD.from_buffer(self._info(child, 29)).value
                 or not app_sid or self._sid_string(app_sid) != self._sid_string(profile)
                 or w.DWORD.from_buffer(self._info(child, 30)).value
+                or self._package_access(child) != (2 if lpac else 1)
                 or (expected_sid is not None and self.token_sid(child) != expected_sid)
             ):
                 raise NativeDenied("CHILD_NOT_EXPECTED_CAPABILITYLESS_CONTAINER")

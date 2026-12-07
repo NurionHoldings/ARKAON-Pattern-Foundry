@@ -7,6 +7,7 @@ import getpass
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import stat
@@ -47,6 +48,8 @@ from apf.worker_runtime import ExecutionReceipt
 ROOT = Path(r"C:\ProgramData\ARKAON-Native-V1")
 PROFILE = "ARKAON.Native.V1.Worker"
 HELPER = "sandbox-worker.exe"
+PROBE = "isolation-probe.exe"
+CONNECT_ACCESS_DENIED = (3 << 16) | 10013
 
 
 def _ordinary(path: Path, *, directory: bool = False) -> Path:
@@ -71,6 +74,10 @@ def _helper_path() -> Path:
     return binary.with_name(HELPER)
 
 
+def _probe_path() -> Path:
+    return _helper_path().with_name(PROBE)
+
+
 def _verify_input(worktree: Path, expected: str) -> None:
     actual = sha256(_bounded(worktree / "input.txt", 1024 * 1024)).hexdigest()
     if actual != expected:
@@ -87,36 +94,65 @@ def _verified_output(worktree: Path, expected: str) -> str:
 
 
 @contextmanager
-def _listener(control: Path | None = None):
+def _listener(control: Path):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(2)
-        if control is not None:
-            result = subprocess.run(
-                [str(control), "--local-network-control", str(listener.getsockname()[1])],
-                env=worker_environment(os.environ["SystemRoot"], os.environ["USERPROFILE"], os.environ["LOCALAPPDATA"]),
-                capture_output=True, timeout=5, check=False,
-            )
-            if result.returncode:
-                raise NativeDenied(f"NONISOLATED_{worker_exit_reason(result.returncode)}")
-            connection, _ = listener.accept()
-            connection.close()
-            print("Non-isolated same PE: WSAStartup=0 socket=valid connect=0 listener=accepted", file=sys.stderr)
-        else:
-            with socket.create_connection(listener.getsockname(), timeout=2):
-                connection, _ = listener.accept()
-                connection.close()
-        yield listener.getsockname()[1]
+        result = subprocess.run(
+            [str(control), "--local-network-control", str(listener.getsockname()[1])],
+            env=worker_environment(os.environ["SystemRoot"], os.environ["USERPROFILE"], os.environ["LOCALAPPDATA"]),
+            capture_output=True, timeout=5, check=False,
+        )
+        if result.returncode:
+            raise NativeDenied(f"NONISOLATED_{worker_exit_reason(result.returncode)}")
+        connection, _ = listener.accept()
+        connection.close()
+        yield listener
+
+
+def _isolation_result(exit_code: int, *, control_accepted: bool, protected_pending: bool) -> dict:
+    # Only an actual prohibited connect with a working positive control counts.
+    # Startup/socket errors, timeouts, an unexpected connection and silence all fail closed.
+    passed = control_accepted and not protected_pending and exit_code == CONNECT_ACCESS_DENIED
+    if not control_accepted:
+        reason = "NORMAL_CONTROL_NOT_ACCEPTED"
+    elif protected_pending or exit_code == 0:
+        reason = "PROTECTED_CONNECTION_NOT_DENIED"
+    else:
+        reason = "CONNECT_ACCESS_DENIED" if passed else worker_exit_reason(exit_code)
+    return {
+        "network_policy_passed": passed,
+        "control_listener_accepted": control_accepted,
+        "protected_listener_pending": protected_pending,
+        "protected_exit": exit_code,
+        "protected_result": reason,
+    }
+
+
+def _verify_loopback_isolation(
+    api: WindowsContainer, probe: Path, work: Path, profile, *,
+    worker_token=None, expected_sid: str | None = None,
+    stop_requested: Callable[[], bool] = lambda: False,
+) -> dict:
+    if stop_requested():
+        raise NativeDenied("LOCAL_STOP_REQUESTED")
+    with _listener(probe) as listener:
+        code = api.isolation_control(
+            probe, work, listener.getsockname()[1], profile, worker_token=worker_token,
+            expected_sid=expected_sid, stop_requested=stop_requested,
+        )
+        pending, _, _ = select.select([listener], [], [], 0)
+    return _isolation_result(code, control_accepted=True, protected_pending=bool(pending))
 
 
 @dataclass(frozen=True)
 class _Prepared:
     api: WindowsContainer
     helper: Path
+    probe: Path
     workspace: Path
     sentinel: Path
-    port: int
     task: TaskContract
     profile: ctypes.c_void_p
     token: ctypes.c_void_p
@@ -124,15 +160,21 @@ class _Prepared:
     stop_requested: Callable[[], bool]
 
     def launch_once(self) -> NativeProcessReport:
+        evidence = _verify_loopback_isolation(
+            self.api, self.probe, self.workspace, self.profile,
+            worker_token=self.token, expected_sid=self.sid, stop_requested=self.stop_requested,
+        )
+        if not evidence["network_policy_passed"]:
+            raise NativeDenied(f"NETWORK_ISOLATION_UNVERIFIED_{evidence['protected_result']}")
         self.api.run_fixed(
-            self.helper, self.workspace, self.sentinel, self.port, self.profile,
+            self.helper, self.workspace, self.sentinel, self.profile,
             worker_token=self.token, expected_sid=self.sid, stop_requested=self.stop_requested,
         )
         return NativeProcessReport(
             ExecutionReceipt(
                 self.task.task_id, self.sid, self.task.intent_fingerprint, TaskStatus.SUCCEEDED,
                 ("input.txt",), ("LOWBOX_SID", "NO_NETWORK_CAPABILITIES", "SENTINEL_READ_DENIED",
-                                 "LOOPBACK_ACCESS_DENIED", "FIXED_HASH"),
+                                 "LOOPBACK_ACCESS_DENIED", "OFFLINE_FIXED_HASH"),
             ),
             _verified_output(self.workspace, self.task.intent_fingerprint),
         )
@@ -140,9 +182,11 @@ class _Prepared:
 
 class WindowsReadOnlyHost:
     def __init__(
-        self, path: Path, workspace: Path, sentinel: Path, helper_digest: str, stop_requested: Callable[[], bool],
+        self, path: Path, probe: Path, workspace: Path, sentinel: Path,
+        helper_digest: str, probe_digest: str, stop_requested: Callable[[], bool],
     ) -> None:
-        self.path, self.workspace, self.sentinel, self.helper_digest = path, workspace, sentinel, helper_digest
+        self.path, self.probe, self.workspace, self.sentinel = path, probe, workspace, sentinel
+        self.helper_digest, self.probe_digest = helper_digest, probe_digest
         self.stop_requested = stop_requested
 
     @contextmanager
@@ -156,6 +200,8 @@ class WindowsReadOnlyHost:
             raise NativeDenied("ONLY_FIXED_READ_ONLY_ANALYSIS_ALLOWED")
         if fingerprint(_ordinary(self.path))[1] != self.helper_digest:
             raise NativeDenied("PINNED_WORKER_HASH_MISMATCH")
+        if fingerprint(_ordinary(self.probe))[1] != self.probe_digest:
+            raise NativeDenied("PINNED_NETWORK_PROBE_HASH_MISMATCH")
         _ordinary(self.sentinel)
         _verify_input(self.workspace, task.intent_fingerprint)
         if self.stop_requested():
@@ -164,12 +210,12 @@ class WindowsReadOnlyHost:
             raise NativeDenied("DIRECT_LOCAL_WORKER_AUTHENTICATION_REQUIRED")
         api = WindowsContainer()
         with api.batch_worker(getpass.getpass("Dedicated Windows Worker credential: "), worker_sid) as token, \
-                api.profile(PROFILE) as (sid, _), _listener() as port:
-            yield _Prepared(api, self.path, self.workspace, self.sentinel, port, task, sid, token, worker_sid,
-                            self.stop_requested)
+                api.profile(PROFILE) as (sid, _):
+            yield _Prepared(api, self.path, self.probe, self.workspace, self.sentinel, task,
+                            sid, token, worker_sid, self.stop_requested)
 
 
-def _self_test(helper_source: Path | None = None) -> dict:
+def _self_test(helper_source: Path | None = None, probe_source: Path | None = None, *, work_only: bool = False) -> dict:
     # This profile, files and ACL changes belong only to the uniquely named fixture.
     api = WindowsContainer()
     payload = b"ARKAON fixed launcher self-test\n"
@@ -179,7 +225,6 @@ def _self_test(helper_source: Path | None = None) -> dict:
     with (
         TemporaryDirectory(prefix="arkaon-lowbox-", dir=temp) as directory,
         api.profile("ARKAON.Native.Fixture." + uuid4().hex, temporary=True) as (profile, sid),
-        _listener(source) as port,
     ):
         root = Path(directory)
         work, helper, sentinel = root / "work", root / HELPER, root / "outside.txt"
@@ -191,22 +236,31 @@ def _self_test(helper_source: Path | None = None) -> dict:
         fixture_acl(sentinel, "S-1-15-2-1", "R")  # LPAC opts out of ALL APPLICATION PACKAGES.
         fixture_acl(helper, sid, "RX")
         fixture_acl(work, sid, "(OI)(CI)(M)")
-        api.run_fixed(helper, work, sentinel, port, profile)
-        return {
-            "appcontainer_verified": True, "capability_count": 0, "all_app_packages_read_denied": True,
-            "loopback_access_denied": True, "output_sha256": _verified_output(work, expected),
+        api.run_fixed(helper, work, sentinel, profile)
+        report = {
+            "appcontainer_verified": True, "lpac_package_access_verified": True,
+            "capability_count": 0, "all_app_packages_read_denied": True,
+            "offline_work_verified": True, "output_sha256": _verified_output(work, expected),
+            "network_policy_passed": False, "loopback_access_denied": False,
             "dedicated_account_verified": False, "installed": False,
         }
+        if not work_only:
+            probe = root / PROBE
+            shutil.copyfile(_ordinary(probe_source if probe_source is not None else _probe_path()), probe)
+            fixture_acl(probe, sid, "RX")
+            report.update(_verify_loopback_isolation(api, probe, work, profile))
+            report["loopback_access_denied"] = report["network_policy_passed"]
+        return report
 
 
 def _network_diagnostics(helper_source: Path | None = None) -> dict:
     """Same PE/port and minimal environment; separate disposable token controls."""
     api = WindowsContainer()
     temp = Path(os.environ["LOCALAPPDATA"]) / "Temp"
-    source = _ordinary(helper_source if helper_source is not None else _helper_path())
+    source = _ordinary(helper_source if helper_source is not None else _probe_path())
     with TemporaryDirectory(prefix="arkaon-diag-", dir=temp) as directory, socket.socket() as listener:
         root = Path(directory)
-        helper = root / HELPER
+        helper = root / PROBE
         shutil.copyfile(source, helper)
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -238,7 +292,7 @@ def _network_diagnostics(helper_source: Path | None = None) -> dict:
         if not rows["normal"]["listener_accepted"]:
             raise NativeDenied("DIAGNOSTIC_NORMAL_CONTROL_FAILED")
         return {
-            "worker_sha256": fingerprint(helper)[1], "rows": rows,
+            "probe_sha256": fingerprint(helper)[1], "rows": rows,
             "network_policy_passed": False, "installed": False,
         }
 
@@ -331,7 +385,7 @@ def _production(action: str, request: UUID | None = None) -> dict:
     if halted:
         raise NativeDenied("NATIVE_EMERGENCY_HOLD")
     host = WindowsReadOnlyHost(
-        _helper_path(), work, zone / "deny.probe", settings["helper_sha256"],
+        _helper_path(), _probe_path(), work, zone / "deny.probe", settings["helper_sha256"], settings["probe_sha256"],
         lambda: journal.control_state() != (epoch, False) or marker.exists() or marker.is_symlink(),
     )
     receipt = journal.dispatch(
@@ -345,8 +399,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=HOST_VERSION)
     parser.add_argument(
-        "action", choices=("self-test", "network-diagnostics", "dispatch", "recover", "stop", "verify", "outbox",
-                           "emergency-hold", "approve-new-work", "control-status"),
+        "action", choices=("self-test", "worker-self-test", "network-diagnostics", "dispatch", "recover",
+                           "stop", "verify", "outbox", "emergency-hold", "approve-new-work", "control-status"),
     )
     parser.add_argument("--request", type=UUID)
     args = parser.parse_args()
@@ -355,13 +409,15 @@ def main() -> None:
     ):
         parser.error("--request is required for stop and optional for outbox only")
     try:
-        if args.action == "self-test":
-            result = _self_test()
+        if args.action in {"self-test", "worker-self-test"}:
+            result = _self_test(work_only=args.action == "worker-self-test")
         elif args.action == "network-diagnostics":
             result = _network_diagnostics()
         else:
             result = _production(args.action, args.request)
-        print(json.dumps(result, sort_keys=True))
+        print(json.dumps(result, sort_keys=True), flush=True)
+        if args.action == "self-test" and not result["network_policy_passed"]:
+            parser.exit(1, f"Native isolation unverified: {result['protected_result']}\n")
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Native host refused: {error}\n")
 

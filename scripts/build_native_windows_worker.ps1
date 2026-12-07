@@ -1,6 +1,9 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Output)
+param(
+    [Parameter(Mandatory)][string]$Output,
+    [ValidateSet('Worker', 'NetworkProbe')][string]$Kind = 'Worker'
+)
 
 $ErrorActionPreference = 'Stop'
 $executable = [IO.Path]::GetFullPath($Output)
@@ -17,7 +20,9 @@ if ((Test-Path -LiteralPath $object) -or (@($vcvars,$source,$executable,$object)
 $start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $start.UseShellExecute = $false
-$start.Arguments = '/d /s /v:off /c "call "{0}" && cl /nologo /W4 /WX /O2 /MT /Fo"{1}" /Fe"{2}" "{3}" /link /INCREMENTAL:NO /Brepro advapi32.lib bcrypt.lib ws2_32.lib"' -f $vcvars,$object,$executable,$source
+$define = if ($Kind -eq 'Worker') { '/DARKAON_OFFLINE_WORKER=1' } else { '' }
+$libraries = if ($Kind -eq 'Worker') { 'bcrypt.lib' } else { 'advapi32.lib ws2_32.lib' }
+$start.Arguments = '/d /s /v:off /c "call "{0}" && cl /nologo /W4 /WX /O2 /MT {4} /Fo"{1}" /Fe"{2}" "{3}" /link /INCREMENTAL:NO /Brepro {5}"' -f $vcvars,$object,$executable,$source,$define,$libraries
 $process = [Diagnostics.Process]::Start($start)
 try {
     if (-not $process.WaitForExit(60000)) { throw 'Local MSVC compilation timed out.' }
