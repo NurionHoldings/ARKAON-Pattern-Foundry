@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
@@ -15,7 +16,8 @@ from .native_supervisor_gate import NativeConsent, NativeDenied, NativeJournal, 
 from .portable_migration import MigrationPlan, VolumeProbe, migrate
 
 OPERATION_IDS = frozenset(f"ARK-RC-{number:02}" for number in range(1, 9))
-_FIELDS = frozenset({"state", "task_id", "repository", "branch", "base_sha", "objective", "cursor_auto_execute"})
+_FIELDS = frozenset({"state", "task_id", "repository", "branch", "base_sha", "objective", "cursor_auto_execute",
+                     "expires_at"})
 _HEX40 = re.compile(r"[a-f0-9]{40}")
 _HEX64 = re.compile(r"[a-f0-9]{64}")
 
@@ -29,6 +31,7 @@ class RemoteRequest:
     repository: str
     branch: str
     base_sha: str
+    expires_at: str
 
     @property
     def approval_ref(self) -> str:
@@ -57,19 +60,28 @@ def decode_request(comment: dict) -> RemoteRequest | None:
         return None
     try:
         task = UUID(block.get("task_id", ""))
-    except ValueError:
+        expires = datetime.fromisoformat(block.get("expires_at", ""))
+        if expires.utcoffset() is None:
+            return None
+        deadline = expires.astimezone(UTC).isoformat()
+    except (ValueError, OverflowError):
         return None
     if str(task) != block["task_id"] or task.int == 0:
         return None
-    return RemoteRequest(comment_id, sha256(body.encode()).hexdigest(), operation, str(task), repo, branch, head)
+    return RemoteRequest(comment_id, sha256(body.encode()).hexdigest(), operation, str(task), repo, branch, head,
+                         deadline)
 
 
-def receive(queue: Path, comments: Iterable[dict]) -> dict:
+def receive(queue: Path, comments: Iterable[dict], *, now: datetime | None = None) -> dict:
     """Persist immutable candidate records only; conflicting edits never supersede them."""
     snapshot = tuple(comments)
     ids = {row["id"] for row in snapshot}
     if len(ids) != len(snapshot):
         raise NativeDenied("REMOTE_SNAPSHOT_DUPLICATE_COMMENT")
+    now = datetime.now(UTC) if now is None else now
+    if now.utcoffset() is None:
+        raise NativeDenied("REMOTE_AWARE_CLOCK_REQUIRED")
+    observations = []
 
     def record(document: dict) -> None:
         entries = document["preserved_fields"].setdefault("remote_intake_v1", {})
@@ -77,14 +89,34 @@ def receive(queue: Path, comments: Iterable[dict]) -> dict:
         for row in sorted(snapshot, key=lambda row: row["id"]):
             key = str(row["id"])
             request = decode_request(row)
+            duplicate = False
             if key in entries:
-                if request is None or entries[key]["request"] != asdict(request):
+                original = entries[key]["request"]
+                if request is None and original.get("expires_at") is None and (
+                    original["body_sha256"] == sha256(row["body"].encode()).hexdigest()
+                ):
+                    entries[key]["state"] = "expired"
+                elif request is None or original != asdict(request):
                     entries[key]["state"] = "conflicted"
+                else:
+                    duplicate = True
             elif request is not None and request.task_id not in by_task:
                 entries[key] = {"request": asdict(request), "state": "awaiting-local-approval"}
                 by_task[request.task_id] = key
             elif request is not None:
                 entries[by_task[request.task_id]]["state"] = "conflicted"
+                observations.append({"comment_id": request.comment_id, "task_id": request.task_id,
+                                     "body_sha256": request.body_sha256, "state": "conflicted", "duplicate": True})
+            if key in entries:
+                entry = entries[key]
+                details = entry["request"]
+                if entry["state"] == "awaiting-local-approval" and (
+                    not details.get("expires_at") or datetime.fromisoformat(details["expires_at"]) <= now
+                ):
+                    entry["state"] = "expired"
+                observations.append({"comment_id": row["id"], "task_id": details["task_id"],
+                                     "body_sha256": details["body_sha256"], "state": entry["state"],
+                                     "duplicate": duplicate})
         # The reader supplies a complete snapshot; disappearance also invalidates a request.
         for key in entries.keys() - {str(i) for i in ids}:
             entries[key]["state"] = "conflicted"
@@ -95,6 +127,8 @@ def receive(queue: Path, comments: Iterable[dict]) -> dict:
         "operation": "ARK-RC-01",
         "candidates": sum(item["state"] == "awaiting-local-approval" for item in entries.values()),
         "conflicts": sum(item["state"] == "conflicted" for item in entries.values()),
+        "expired": sum(item["state"] == "expired" for item in entries.values()),
+        "observations": observations,
         "execution_allowed": False,
     }
 
@@ -102,6 +136,7 @@ def receive(queue: Path, comments: Iterable[dict]) -> dict:
 def bind_native_request(
     request: RemoteRequest, *, latest_comment: dict, task: TaskContract,
     consent: NativeConsent, observed_repo: str, observed_branch: str, observed_head: str,
+    now: datetime | None = None,
 ) -> None:
     """Deliberately no dispatch: the next step is still the protected signed NativeJournal."""
     if (
@@ -111,6 +146,10 @@ def bind_native_request(
         or consent.head != observed_head
     ):
         raise NativeDenied("REMOTE_NATIVE_BINDING_MISMATCH")
+    clock = datetime.now(UTC) if now is None else now
+    deadline = datetime.fromisoformat(request.expires_at)
+    if clock.utcoffset() is None or consent.expires.utcoffset() is None or clock >= deadline or consent.expires > deadline:
+        raise NativeDenied("REMOTE_NATIVE_EXPIRY_MISMATCH")
 
 
 def local_status(preflight: dict) -> dict:

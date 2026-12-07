@@ -17,7 +17,7 @@ if ((Test-Path -LiteralPath $object) -or (@($vcvars,$source,$executable,$object)
 $start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $start.UseShellExecute = $false
-$start.Arguments = '/d /s /v:off /c "call "{0}" && cl /nologo /W4 /WX /O2 /MT /Fo"{1}" /Fe"{2}" "{3}" /link /INCREMENTAL:NO /Brepro bcrypt.lib ws2_32.lib"' -f $vcvars,$object,$executable,$source
+$start.Arguments = '/d /s /v:off /c "call "{0}" && cl /nologo /W4 /WX /O2 /MT /Fo"{1}" /Fe"{2}" "{3}" /link /INCREMENTAL:NO /Brepro advapi32.lib bcrypt.lib ws2_32.lib"' -f $vcvars,$object,$executable,$source
 $process = [Diagnostics.Process]::Start($start)
 try {
     if (-not $process.WaitForExit(60000)) { throw 'Local MSVC compilation timed out.' }

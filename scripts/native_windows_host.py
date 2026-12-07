@@ -36,6 +36,7 @@ from apf.native_supervisor_gate import (
 from apf.native_windows_container import (
     HOST_VERSION,
     WindowsContainer,
+    fixture_acl,
     worker_environment,
     worker_exit_reason,
 )
@@ -68,10 +69,6 @@ def _bounded(path: Path, limit: int) -> bytes:
 def _helper_path() -> Path:
     binary = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__)
     return binary.with_name(HELPER)
-
-
-def _windows_bin(name: str) -> Path:
-    return Path(os.environ["SystemRoot"]) / "System32" / name
 
 
 def _verify_input(worktree: Path, expected: str) -> None:
@@ -172,13 +169,6 @@ class WindowsReadOnlyHost:
                             self.stop_requested)
 
 
-def _fixture_acl(path: Path, sid: str, permissions: str) -> None:
-    subprocess.run(
-        [str(_windows_bin("icacls.exe")), str(path), "/grant", f"*{sid}:{permissions}"],
-        check=True, capture_output=True, timeout=15,
-    )
-
-
 def _self_test(helper_source: Path | None = None) -> dict:
     # This profile, files and ACL changes belong only to the uniquely named fixture.
     api = WindowsContainer()
@@ -197,15 +187,59 @@ def _self_test(helper_source: Path | None = None) -> dict:
         shutil.copyfile(source, helper)
         (work / "input.txt").write_bytes(payload)
         sentinel.write_bytes(b"fixture outside permission scope")
-        _fixture_acl(root, sid, "RX")  # Not inherited by the sentinel.
-        _fixture_acl(sentinel, "S-1-15-2-1", "R")  # LPAC opts out of ALL APPLICATION PACKAGES.
-        _fixture_acl(helper, sid, "RX")
-        _fixture_acl(work, sid, "(OI)(CI)(M)")
+        fixture_acl(root, sid, "RX")  # Not inherited by the sentinel.
+        fixture_acl(sentinel, "S-1-15-2-1", "R")  # LPAC opts out of ALL APPLICATION PACKAGES.
+        fixture_acl(helper, sid, "RX")
+        fixture_acl(work, sid, "(OI)(CI)(M)")
         api.run_fixed(helper, work, sentinel, port, profile)
         return {
             "appcontainer_verified": True, "capability_count": 0, "all_app_packages_read_denied": True,
             "loopback_access_denied": True, "output_sha256": _verified_output(work, expected),
             "dedicated_account_verified": False, "installed": False,
+        }
+
+
+def _network_diagnostics(helper_source: Path | None = None) -> dict:
+    """Same PE/port and minimal environment; separate disposable token controls."""
+    api = WindowsContainer()
+    temp = Path(os.environ["LOCALAPPDATA"]) / "Temp"
+    source = _ordinary(helper_source if helper_source is not None else _helper_path())
+    with TemporaryDirectory(prefix="arkaon-diag-", dir=temp) as directory, socket.socket() as listener:
+        root = Path(directory)
+        helper = root / HELPER
+        shutil.copyfile(source, helper)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(2)
+        port = listener.getsockname()[1]
+        rows = {}
+        for mode in ("normal", "appcontainer", "lpac"):
+            work = root / mode
+            work.mkdir()
+            if mode == "normal":
+                result = subprocess.run(
+                    [str(helper), "--local-network-diagnostics", str(port)], cwd=work,
+                    env=worker_environment(os.environ["SystemRoot"], os.environ["USERPROFILE"],
+                                           os.environ["LOCALAPPDATA"]),
+                    check=False, capture_output=True, timeout=15,
+                )
+                code = result.returncode
+            else:
+                code = api.diagnostic_control(helper, work, port, lpac=mode == "lpac")
+            row = json.loads(_bounded(work / "network-diagnostic.json", 2048))
+            if row["exit"] != code:
+                raise NativeDenied("DIAGNOSTIC_EXIT_MISMATCH")
+            row["listener_accepted"] = False
+            if row["connect"] == 0:
+                accepted, _ = listener.accept()
+                accepted.close()
+                row["listener_accepted"] = True
+            rows[mode] = row
+        if not rows["normal"]["listener_accepted"]:
+            raise NativeDenied("DIAGNOSTIC_NORMAL_CONTROL_FAILED")
+        return {
+            "worker_sha256": fingerprint(helper)[1], "rows": rows,
+            "network_policy_passed": False, "installed": False,
         }
 
 
@@ -290,7 +324,9 @@ def _production(action: str, request: UUID | None = None) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=HOST_VERSION)
-    parser.add_argument("action", choices=("self-test", "dispatch", "recover", "stop", "verify", "outbox"))
+    parser.add_argument(
+        "action", choices=("self-test", "network-diagnostics", "dispatch", "recover", "stop", "verify", "outbox"),
+    )
     parser.add_argument("--request", type=UUID)
     args = parser.parse_args()
     if (args.action == "stop" and args.request is None) or (
@@ -298,7 +334,12 @@ def main() -> None:
     ):
         parser.error("--request is required for stop and optional for outbox only")
     try:
-        result = _self_test() if args.action == "self-test" else _production(args.action, args.request)
+        if args.action == "self-test":
+            result = _self_test()
+        elif args.action == "network-diagnostics":
+            result = _network_diagnostics()
+        else:
+            result = _production(args.action, args.request)
         print(json.dumps(result, sort_keys=True))
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Native host refused: {error}\n")

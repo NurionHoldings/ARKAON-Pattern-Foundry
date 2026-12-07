@@ -8,11 +8,12 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from ctypes import wintypes as w
 from pathlib import Path
+from uuid import uuid4
 
 from .native_supervisor_gate import NativeDenied
 from .native_windows_job_probe import _ExtendedLimits
 
-HOST_VERSION = "1.7.0-rc.1"
+HOST_VERSION = "1.8.0-rc.1"
 
 
 class _SIDAndAttributes(c.Structure):
@@ -67,6 +68,12 @@ def worker_exit_reason(code: int) -> str:
 
 def worker_environment(system_root: str, user_profile: str, local_app_data: str) -> dict[str, str]:
     return {"LOCALAPPDATA": local_app_data, "SystemRoot": system_root, "USERPROFILE": user_profile}
+
+
+def fixture_acl(path: Path, sid: str, permissions: str) -> None:
+    icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+    subprocess.run([str(icacls), str(path), "/grant", f"*{sid}:{permissions}"],
+                   check=True, capture_output=True, timeout=15)
 
 
 def wait_for_worker(wait: Callable[[int], int], stop_requested: Callable[[], bool]) -> None:
@@ -197,7 +204,7 @@ class WindowsContainer:
                     raise NativeDenied(f"TEMP_PROFILE_CLEANUP_{status & 0xFFFFFFFF:08X}")
 
     @contextmanager
-    def _attributes(self, profile):
+    def _attributes(self, profile, *, lpac: bool):
         init = _function(
             self.k, "InitializeProcThreadAttributeList",
             [c.c_void_p, w.DWORD, w.DWORD, c.POINTER(c.c_size_t)],
@@ -208,14 +215,16 @@ class WindowsContainer:
         )
         delete = _function(self.k, "DeleteProcThreadAttributeList", [c.c_void_p], None)
         size = c.c_size_t()
-        init(None, 2, 0, c.byref(size))
+        count = 2 if lpac else 1
+        init(None, count, 0, c.byref(size))
         data = c.create_string_buffer(size.value)
-        _require(init(data, 2, 0, c.byref(size)))
+        _require(init(data, count, 0, c.byref(size)))
         try:
             caps = _Caps(profile, None, 0, 0)
             opt_out = w.DWORD(1)
             _require(update(data, 0, 0x20009, c.byref(caps), c.sizeof(caps), None, None))
-            _require(update(data, 0, 0x2000F, c.byref(opt_out), c.sizeof(opt_out), None, None))
+            if lpac:
+                _require(update(data, 0, 0x2000F, c.byref(opt_out), c.sizeof(opt_out), None, None))
             startup = _StartupEx()
             startup.base.cb = c.sizeof(startup)
             startup.attributes = c.cast(data, c.c_void_p)
@@ -228,6 +237,27 @@ class WindowsContainer:
         worker_token=None, expected_sid: str | None = None,
         stop_requested: Callable[[], bool] = lambda: False,
     ) -> None:
+        code = self._run(
+            helper, worktree, str(sentinel), port, profile, lpac=True, worker_token=worker_token,
+            expected_sid=expected_sid, stop_requested=stop_requested,
+        )
+        if code:
+            raise NativeDenied(worker_exit_reason(code))
+
+    def diagnostic_control(self, helper: Path, worktree: Path, port: int, *, lpac: bool) -> int:
+        """One synthetic process under a fresh temporary profile, never a production task."""
+        with self.profile("ARKAON.Native.Diagnostic." + uuid4().hex, temporary=True) as (sid, sid_text):
+            fixture_acl(helper, sid_text, "RX")
+            fixture_acl(worktree, sid_text, "(OI)(CI)(M)")
+            fixture_acl(helper.parent, sid_text, "RX")
+            return self._run(helper, worktree, "--local-network-diagnostics", port, sid, lpac=lpac)
+
+    def _run(
+        self, helper: Path, worktree: Path, argument: str, port: int, profile, *, lpac: bool,
+        worker_token=None, expected_sid: str | None = None, stop_requested: Callable[[], bool] = lambda: False,
+    ) -> int:
+        if not lpac and (worker_token is not None or argument != "--local-network-diagnostics"):
+            raise NativeDenied("DIAGNOSTIC_CONTROL_ONLY")
         self.reject_loopback_exemption(profile)
         create_job = _function(self.k, "CreateJobObjectW", [c.c_void_p, w.LPCWSTR], w.HANDLE)
         set_job = _function(
@@ -250,8 +280,8 @@ class WindowsContainer:
             limits.basic.flags = 0x2000 | 0x8  # Kill-on-close; limit active processes to one.
             limits.basic.active = 1
             _require(set_job(job, 9, c.byref(limits), c.sizeof(limits)))
-            with self._attributes(profile) as startup:
-                cmd = c.create_unicode_buffer(subprocess.list2cmdline([str(helper), str(sentinel), str(port)]))
+            with self._attributes(profile, lpac=lpac) as startup:
+                cmd = c.create_unicode_buffer(subprocess.list2cmdline([str(helper), argument, str(port)]))
                 # Only this fixed PE receives arguments. No shell or inherited handles/environment.
                 system = c.create_unicode_buffer(32768)
                 windows_dir = _function(self.k, "GetWindowsDirectoryW", [w.LPWSTR, w.DWORD], w.DWORD)
@@ -303,8 +333,7 @@ class WindowsContainer:
             wait_for_worker(lambda duration: wait(info.process, duration), stop_requested)
             code = w.DWORD()
             _require(exit_code(info.process, c.byref(code)))
-            if code.value != 0:
-                raise NativeDenied(worker_exit_reason(code.value))
+            return code.value
         finally:
             try:
                 if info.process and not assigned:

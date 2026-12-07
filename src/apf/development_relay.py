@@ -23,7 +23,7 @@ KEYS = frozenset({
     "state", "task_id", "repository", "cursor_auto_execute", "branch", "role",
     "source_comment_id", "base_sha", "objective", "allowed_scope", "dependencies",
     "acceptance_criteria", "test_plan", "rollback_plan", "approval_status",
-    "budget_limit", "deduplication_key",
+    "budget_limit", "deduplication_key", "expires_at",
 })
 
 

@@ -210,11 +210,16 @@ repository: NurionHoldings/ARKAON-Pattern-Foundry
 branch: feat/image-quality-guard
 base_sha: <검토할 40자리 커밋 SHA>
 objective: ARK-RC-04
+expires_at: <시간대 포함 미래 ISO 8601 날짜/시간>
 cursor_auto_execute: false
 ```
 
-수신기는 승인된 작성자·브랜치·SHA를 검사하고 원문 SHA-256만 저장한다. 수정·삭제된
-댓글이나 같은 UUID의 다른 요청은 충돌로 남고 자동 재승인되지 않는다. 기술 지원,
+수신기는 승인된 작성자·브랜치·SHA와 만료 시각을 검사한다. 댓글 번호, 요청 UUID,
+원문 SHA-256, 접수 상태와 중복 여부를 결과에 남기되 원문을 복제하지 않는다.
+만료된 요청은 새로 접수하지 않으며, 이미 접수한 요청도 로컬 승인에 연결하기 전에
+만료를 다시 확인한다. 수정·삭제된 댓글이나 같은 UUID의 다른 요청은 충돌로 남고
+자동 재승인되지 않는다. 수신 실증에는 ETERNION이 새 UUID로 올린 `ARK-RC-02`
+읽기 전용 시험 계약을 사용한다. 기술 지원,
 혼합 메시지, 원격 명령·경로·비용·승인 플래그는 권한으로 받아들이지 않는다.
 
 - `ARK-RC-01`: 요청 수신과 중복·수정·삭제 감지. 승인이나 실행을 생성하지 않는다.
@@ -236,3 +241,37 @@ cursor_auto_execute: false
 - `ARK-RC-08`: 로컬 보호 측에서 기존 Portable Migration의 승인 계획 SHA, 실제 볼륨
   식별, 파일 해시 대조 및 원본 보존을 재사용한다. 댓글로 복사 경로나 장치를 설정하지
   못하며, 장치 등록이나 실제 백업 실행은 승인된 로컬 계획 없이는 하지 않는다.
+
+## 7. 1.8.0-rc.1 Winsock 추적 인계
+
+`arkaon-native-host.exe network-diagnostics`는 같은 Worker PE를 일반 토큰,
+무권한 진단 전용 AppContainer, LPAC에서 비교한다. 고정 로컬 루프백만 사용하며
+기존 실행 경로의 LPAC 또는 엄격한 `self-test`를 변경하지 않는다. 출력의
+`network_policy_passed`는 항상 `false`다. `WSAStartup=10107`, 대기 만료,
+DLL 로드 성공 어느 것도 네트워크 차단 합격 증거가 아니다.
+
+관리자 추적이 필요한 경우 운영자가 아래 절차를 직접 수행한다. 설치, 계정
+활성화, 예약 작업 등록, 이벤트 채널·시스템 권한 변경은 하지 않는다.
+
+1. 일반 PowerShell에서 검토 보고서의 ZIP/EXE SHA-256을 확인한다.
+2. 관리자 PowerShell에서 다른 사용자가 읽을 수 없는 로컬 디렉터리를 사용해
+   임시 ETW 세션을 시작한다. 공급자는 먼저 `logman query providers`로 확인한다.
+
+```powershell
+$session = 'ARKAON-Winsock-' + [guid]::NewGuid().ToString('N')
+$etl = Join-Path $privateTraceDirectory "$session.etl"
+logman start $session -ets -o $etl -f bincirc -max 32 `
+  -p 'Microsoft-Windows-Kernel-Registry' 0x2400 5 `
+  -p 'Microsoft-Windows-Kernel-Process' 0x40 5
+```
+
+3. 세션 시작이 성공한 경우에만, **승격되지 않은** 일반 PowerShell에서 고정
+   후보의 `network-diagnostics`를 한 번 실행해 세 토큰의 JSON을 보관한다.
+   즉시 관리자 창에서 `logman stop $session -ets`를 실행한다. 오류가 나도
+   자신이 시작한 세션은 중지한다. 다른 추적 세션은 중지하지 않는다.
+4. 기존 ETL 판독 도구에서 Worker PID 및 각 행의 Winsock 호출 FILETIME
+   시작·종료 구간으로 필터링한다. 그 뒤에 실행된 레지스트리 직접 조회·
+   공급자 DLL 로드는 내부 Winsock 호출의 증거에서 제외한다. 원시 이벤트
+   상태, 이벤트 이름, 카탈로그 경로 또는 DLL 이름만 공유한다. 원본 ETL,
+   다른 프로세스 이벤트와 개인 경로는 게시하지 않는다. 해당 구간 원시 이벤트
+   또는 호출 경로가 확인되지 않으면 내부 실패 지점을 미확정으로 유지한다.

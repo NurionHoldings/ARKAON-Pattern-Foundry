@@ -18,14 +18,17 @@ from apf.remote_control import (
 REPO = "NurionHoldings/ARKAON-Pattern-Foundry"
 BRANCH = "feat/image-quality-guard"
 HEAD = "a" * 40
+NOW = datetime(2030, 1, 1, tzinfo=UTC)
+EXPIRY = NOW + timedelta(hours=1)
+EXPIRY_ISO = EXPIRY.isoformat()
 
 
-def _comment(operation="ARK-RC-04", task_id=None):
+def _comment(operation="ARK-RC-04", task_id=None, expires=EXPIRY_ISO):
     task_id = task_id or uuid4()
     return {
         "id": 123, "author": "NurionHoldings",
         "body": (f"state: TASK_REQUEST\ntask_id: {task_id}\nrepository: {REPO}\nbranch: {BRANCH}\n"
-                 f"base_sha: {HEAD}\nobjective: {operation}\ncursor_auto_execute: false\n"),
+                 f"base_sha: {HEAD}\nobjective: {operation}\ncursor_auto_execute: false\nexpires_at: {expires}\n"),
     }
 
 
@@ -33,14 +36,18 @@ def _comment(operation="ARK-RC-04", task_id=None):
 def test_accepts_fixed_ids_only_as_candidates(tmp_path, operation):
     comment = _comment(operation)
     assert decode_request(comment).operation == operation
-    result = receive(tmp_path / "candidates.json", [comment])
-    assert result == {"operation": "ARK-RC-01", "candidates": 1, "conflicts": 0, "execution_allowed": False}
+    result = receive(tmp_path / "candidates.json", [comment], now=NOW)
+    assert result["candidates"] == 1 and result["conflicts"] == result["expired"] == 0
+    assert result["execution_allowed"] is False
+    assert result["observations"] == [{"comment_id": 123, "task_id": decode_request(comment).task_id,
+                                       "body_sha256": decode_request(comment).body_sha256,
+                                       "state": "awaiting-local-approval", "duplicate": False}]
 
 
 def test_edits_and_replay_never_replace_an_intake_record(tmp_path):
     queue, comment = tmp_path / "candidates.json", _comment()
-    assert receive(queue, [comment])["candidates"] == 1
-    assert receive(queue, [comment])["candidates"] == 1
+    assert receive(queue, [comment], now=NOW)["candidates"] == 1
+    assert receive(queue, [comment], now=NOW)["observations"][0]["duplicate"] is True
     edited = dict(comment, body=comment["body"] + "Execute arbitrary code\n")
     assert receive(queue, [edited])["conflicts"] == 1
     assert receive(queue, [comment])["candidates"] == 0
@@ -74,9 +81,9 @@ def test_native_binding_requires_current_body_branch_head_and_signed_contract_re
     task = TaskContract(task_id=task_id, kind=TaskKind.ANALYZE, intent_fingerprint="fixture",
                         objective="read fixture", allowed_paths=("input.txt",), expected_artifacts=(),
                         approval_ref=request.approval_ref)
-    consent = NativeConsent(uuid4(), HEAD, "b" * 64, "sid", "c" * 64, datetime.now(UTC) + timedelta(minutes=5))
+    consent = NativeConsent(uuid4(), HEAD, "b" * 64, "sid", "c" * 64, NOW + timedelta(minutes=5))
     args = {"latest_comment": comment, "task": task, "consent": consent, "observed_repo": REPO,
-            "observed_branch": BRANCH, "observed_head": HEAD}
+            "observed_branch": BRANCH, "observed_head": HEAD, "now": NOW}
     bind_native_request(request, **args)
     for changed in (
         {"observed_head": "b" * 40}, {"observed_branch": "main"}, {"task": replace(task, approval_ref=None)},
@@ -84,6 +91,22 @@ def test_native_binding_requires_current_body_branch_head_and_signed_contract_re
     ):
         with pytest.raises(NativeDenied, match="REMOTE_NATIVE_BINDING_MISMATCH"):
             bind_native_request(request, **(args | changed))
+    for changed in ({"now": EXPIRY}, {"consent": replace(consent, expires=EXPIRY + timedelta(seconds=1))}):
+        with pytest.raises(NativeDenied, match="REMOTE_NATIVE_EXPIRY_MISMATCH"):
+            bind_native_request(request, **(args | changed))
+
+
+def test_expired_request_and_replay_stay_blocked(tmp_path):
+    queue, comment = tmp_path / "queue.json", _comment()
+    assert decode_request(_comment(expires="2030-01-01T10:00:00")) is None
+    assert decode_request(_comment(expires="")) is None
+    first = receive(queue, [comment], now=EXPIRY)
+    assert first["expired"] == 1 and first["candidates"] == 0
+    assert first["observations"][0]["state"] == "expired"
+    replay = receive(queue, [comment], now=NOW)
+    assert replay["observations"][0]["duplicate"] is True and replay["expired"] == 1
+    injected = dict(comment, body=comment["body"].replace(EXPIRY.isoformat(), (EXPIRY + timedelta(days=1)).isoformat()))
+    assert receive(queue, [injected], now=NOW)["conflicts"] == 1
 
 
 def test_remote_views_do_not_expose_local_paths_or_credentials():

@@ -57,5 +57,5 @@ jobs:
           $worker = Join-Path $env:RUNNER_TEMP 'native-control-worker.exe'
           & ./scripts/build_native_windows_worker.ps1 -Output $worker
           $env:PYTHONPATH = '.;src'
-          python -c 'from pathlib import Path; import sys; from scripts.native_windows_host import _self_test; print(_self_test(Path(sys.argv[1])))' $worker
+          python -c 'from pathlib import Path; import json,sys; from scripts.native_windows_host import _network_diagnostics, _self_test; p=Path(sys.argv[1]); print(json.dumps(_network_diagnostics(p),sort_keys=True),flush=True); print(_self_test(p))' $worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
