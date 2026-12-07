@@ -126,6 +126,48 @@ def test_unknown_or_out_of_scope_stays_consumed_after_reopen(ready, crashes):
         dispatch(ready, FixtureHost(), consent=replace(consent, request=uuid4()))
 
 
+def test_hold_persists_blocks_new_work_and_requires_fresh_signed_epoch(ready):
+    path, owner, verifier, _, consent = ready
+    journal = NativeJournal(path, owner=owner.public_key(), verifier=verifier.public_key())
+    assert journal.enter_hold()["epoch"] == 1
+    reopened = NativeJournal(path, owner=owner.public_key(), verifier=verifier.public_key())
+    host = FixtureHost()
+    with pytest.raises(NativeDenied, match="EMERGENCY_HOLD"):
+        dispatch(ready, host)
+    with pytest.raises(NativeDenied, match="APPROVAL_STALE"):
+        reopened.approve_new_work(0)
+    assert reopened.approve_new_work(1)["automatically_restarted"] == 0
+    with pytest.raises(NativeDenied, match="FRESH_APPROVAL_REQUIRED"):
+        dispatch(ready, host)
+    assert host.started == []
+    dispatch(ready, host, consent=replace(consent, control_epoch=1))
+    assert reopened.control_snapshot()["receipts"] == 1
+
+
+def test_hold_during_reserved_job_withholds_success_and_never_resumes(ready):
+    path, owner, verifier, _, consent = ready
+    journal = NativeJournal(path, owner=owner.public_key(), verifier=verifier.public_key())
+
+    class HoldingHost(FixtureHost):
+        @contextmanager
+        def prepare(self, task, policy, *, worker_sid, head):
+            class StopsDuringWork(FixtureLaunch):
+                def launch_once(self):
+                    journal.enter_hold()
+                    assert journal.control_state() != (0, False)  # Host Job callback no longer permits work.
+                    return super().launch_once()
+
+            yield StopsDuringWork(self, task)
+
+    with pytest.raises(NativeDenied, match="EMERGENCY_HOLD"):
+        dispatch(ready, HoldingHost())
+    journal.approve_new_work(1)
+    with pytest.raises(NativeDenied, match="ALREADY_CONSUMED"):
+        dispatch(ready, FixtureHost(), consent=replace(consent, control_epoch=1))
+    assert journal.pending_recovery() == (str(consent.request),)
+    assert journal.control_snapshot()["running_not_inferred"]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="requires actual Win32 Job APIs")
 def test_real_windows_job_parent_and_child_terminate_on_last_handle_close():
     assert verify_job_teardown() == {

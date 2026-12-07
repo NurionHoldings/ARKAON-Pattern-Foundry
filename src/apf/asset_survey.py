@@ -12,6 +12,12 @@ from pathlib import Path
 
 from .asset_dna import AssetDNAError, AssetIdentity, audit_project, portable_key, reparse_or_symlink
 
+SUMMARY_PROJECTS = {
+    "NurionHoldings/ARKAON-Pattern-Foundry": "Pattern Foundry",
+    "NurionHoldings/ARKAON-Document-Studio": "Document Studio",
+    "NurionHoldings/ARKAON-Promotion-Engine": "Promotion Engine",
+}
+
 
 def _git_index(root: Path) -> tuple[frozenset[str], dict[str, str]]:
     def run(*args):
@@ -39,16 +45,26 @@ def load_catalog_snapshot(path: Path) -> tuple[AssetIdentity, ...]:
     if not path.is_absolute() or any(reparse_or_symlink(item.lstat()) for item in (path, *path.parents)):
         raise AssetDNAError("ABSOLUTE_NON_REPARSE_SNAPSHOT_REQUIRED")
     path = path.resolve(strict=True)
+    before = path.stat()
+    if not path.is_file() or before.st_nlink != 1:
+        raise AssetDNAError("SINGLE_LINK_CATALOG_REQUIRED")
     if any(Path(f"{path}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal")):
         raise AssetDNAError("CLOSED_CATALOG_SNAPSHOT_REQUIRED")
     # Caller supplies a separate approved, fully closed snapshot, never the active ledger.
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         rows = []
+        if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+            raise AssetDNAError("CATALOG_INTEGRITY_CHECK_FAILED")
         for (payload,) in db.execute("SELECT payload FROM asset_dna WHERE live_path IS NOT NULL"):
             record = json.loads(payload)
             record["dependencies"], record["evidence"] = tuple(record["dependencies"]), tuple(record["evidence"])
             rows.append(AssetIdentity(**record))
-        return tuple(rows)
+    after = path.stat()
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
+    ):
+        raise AssetDNAError("CATALOG_CHANGED_DURING_READ")
+    return tuple(rows)
 
 
 def _declared_dependencies(root: Path, seen: set[str]) -> tuple[dict, list[str], list[str]]:

@@ -265,6 +265,21 @@ def _write_stop_request(zone: Path, journal: NativeJournal, request: UUID) -> di
     return {"request": str(request), "stop_requested": True, "completion_confirmed": False, "sent": 0}
 
 
+def _control_action(action: str, journal: NativeJournal) -> dict:
+    if action == "control-status":
+        return {"operation": "ARK-RC-10", **journal.control_snapshot(), "sent": 0}
+    if not sys.stdin.isatty():
+        raise NativeDenied("DIRECT_LOCAL_CONTROL_AUTHENTICATION_REQUIRED")
+    if action == "emergency-hold":
+        if input("Type HOLD to block new work and request Job stops: ") != "HOLD":
+            raise NativeDenied("LOCAL_CONTROL_CONFIRMATION_REQUIRED")
+        return {"operation": "ARK-RC-09", **journal.enter_hold(), "sent": 0}
+    epoch, halted = journal.control_state()
+    if not halted or input(f"Type REVIEWED {epoch} to allow only new work: ") != f"REVIEWED {epoch}":
+        raise NativeDenied("LOCAL_CONTROL_CONFIRMATION_REQUIRED")
+    return {"operation": "ARK-RC-09", **journal.approve_new_work(epoch), "sent": 0}
+
+
 def _production(action: str, request: UUID | None = None) -> dict:
     if not getattr(sys, "frozen", False) or _helper_path() != ROOT / "program" / "host" / HELPER:
         raise NativeDenied("PROTECTED_INSTALLATION_REQUIRED")
@@ -279,6 +294,8 @@ def _production(action: str, request: UUID | None = None) -> dict:
     journal = NativeJournal(
         database, owner=_public_key(zone / "owner.der"), verifier=_public_key(zone / "verifier.der"),
     )
+    if action in {"emergency-hold", "approve-new-work", "control-status"}:
+        return _control_action(action, journal)
     if action == "recover":
         return {"pending_recovery": journal.pending_recovery(), "automatically_restarted": 0}
     if action == "stop" and request is not None:
@@ -297,7 +314,7 @@ def _production(action: str, request: UUID | None = None) -> dict:
     scope = envelope["scope"]
     consent = NativeConsent(
         UUID(scope["request"]), scope["head"], scope["task_digest"], scope["worker_sid"],
-        scope["policy_digest"], datetime.fromisoformat(scope["expires"]),
+        scope["policy_digest"], datetime.fromisoformat(scope["expires"]), scope.get("control_epoch"),
     )
     if consent.worker_sid != settings["worker_sid"]:
         raise NativeDenied("PROTECTED_WORKER_NOT_REGISTERED")
@@ -310,9 +327,12 @@ def _production(action: str, request: UUID | None = None) -> dict:
         )
     work = _ordinary(ROOT / "workspace" / str(consent.request), directory=True)
     marker = _stop_path(zone, consent.request)
+    epoch, halted = journal.control_state()
+    if halted:
+        raise NativeDenied("NATIVE_EMERGENCY_HOLD")
     host = WindowsReadOnlyHost(
         _helper_path(), work, zone / "deny.probe", settings["helper_sha256"],
-        lambda: marker.exists() or marker.is_symlink(),
+        lambda: journal.control_state() != (epoch, False) or marker.exists() or marker.is_symlink(),
     )
     receipt = journal.dispatch(
         task, consent, bytes.fromhex(envelope["signature"]), observed_head=settings["head"], worktree=work,
@@ -325,7 +345,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=HOST_VERSION)
     parser.add_argument(
-        "action", choices=("self-test", "network-diagnostics", "dispatch", "recover", "stop", "verify", "outbox"),
+        "action", choices=("self-test", "network-diagnostics", "dispatch", "recover", "stop", "verify", "outbox",
+                           "emergency-hold", "approve-new-work", "control-status"),
     )
     parser.add_argument("--request", type=UUID)
     args = parser.parse_args()

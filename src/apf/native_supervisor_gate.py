@@ -46,13 +46,17 @@ class NativeConsent:
     worker_sid: str
     policy_digest: str
     expires: datetime
+    control_epoch: int | None = None
 
     def payload(self) -> dict:
-        return {
+        record = {
             "request": str(self.request), "head": self.head, "task_digest": self.task_digest,
             "worker_sid": self.worker_sid, "policy_digest": self.policy_digest,
             "expires": self.expires.isoformat(),
         }
+        if self.control_epoch is not None:
+            record["control_epoch"] = self.control_epoch
+        return record
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,11 @@ class NativeJournal:
                 "request TEXT PRIMARY KEY, task TEXT NOT NULL UNIQUE, binding BLOB NOT NULL,"
                 "receipt BLOB, log_digest TEXT, signature BLOB)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS native_control ("
+                "id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL, halted INTEGER NOT NULL CHECK(halted IN (0,1)))"
+            )
+            db.execute("INSERT OR IGNORE INTO native_control VALUES(1,0,0)")
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -97,6 +106,44 @@ class NativeJournal:
             db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
+
+    @staticmethod
+    def _control(db: sqlite3.Connection) -> tuple[int, bool]:
+        row = db.execute("SELECT epoch,halted FROM native_control WHERE id=1").fetchone()
+        if row is None:
+            raise NativeDenied("NATIVE_CONTROL_STATE_MISSING")
+        return int(row[0]), bool(row[1])
+
+    def control_state(self) -> tuple[int, bool]:
+        with self._transaction() as db:
+            return self._control(db)
+
+    def enter_hold(self) -> dict:
+        """Only for the trusted, directly authenticated local broker."""
+        with self._transaction() as db:
+            epoch, halted = self._control(db)
+            if not halted:
+                db.execute("UPDATE native_control SET epoch=?,halted=1 WHERE id=1", (epoch + 1,))
+            return {"epoch": epoch if halted else epoch + 1, "halted": True, "completion_confirmed": False}
+
+    def approve_new_work(self, expected_epoch: int) -> dict:
+        """Clear this exact hold after direct confirmation; never resume consumed work."""
+        with self._transaction() as db:
+            epoch, halted = self._control(db)
+            if not halted or type(expected_epoch) is not int or expected_epoch != epoch:
+                raise NativeDenied("NATIVE_HOLD_APPROVAL_STALE")
+            db.execute("UPDATE native_control SET halted=0 WHERE id=1")
+            return {"epoch": epoch, "halted": False, "automatically_restarted": 0}
+
+    def control_snapshot(self) -> dict:
+        with self._transaction() as db:
+            epoch, halted = self._control(db)
+            pending, recorded, verified = db.execute(
+                "SELECT coalesce(sum(receipt IS NULL),0),coalesce(sum(receipt IS NOT NULL),0),"
+                "coalesce(sum(signature IS NOT NULL),0) FROM native_attempt"
+            ).fetchone()
+        return {"epoch": epoch, "halted": halted, "unresolved": pending, "receipts": recorded,
+                "verified": verified, "running_not_inferred": True, "automatically_restarted": 0}
 
     def dispatch(
         self, task: TaskContract, consent: NativeConsent, signature: bytes, *,
@@ -119,6 +166,12 @@ class NativeJournal:
             raise NativeDenied("NATIVE_POLICY_MISMATCH")
         if host is None:
             raise NativeDenied("PROTECTED_HOST_UNAVAILABLE")
+        epoch, halted = self.control_state()
+        if halted:
+            raise NativeDenied("NATIVE_EMERGENCY_HOLD")
+        approved_epoch = 0 if consent.control_epoch is None else consent.control_epoch
+        if type(approved_epoch) is not int or approved_epoch != epoch:
+            raise NativeDenied("NATIVE_FRESH_APPROVAL_REQUIRED")
         binding = consent.payload() | {"task": str(task.task_id), "lease": str(task.lease_token)}
         authenticated_binding = signed_bytes(
             "arkaon.native-binding/v1", binding | {"consent_signature": signature.hex()},
@@ -126,6 +179,8 @@ class NativeJournal:
         with host.prepare(task, policy, worker_sid=consent.worker_sid, head=observed_head) as launch:
             try:
                 with self._transaction() as db:
+                    if self._control(db) != (epoch, False):
+                        raise NativeDenied("NATIVE_EMERGENCY_HOLD")
                     if clock() >= consent.expires:
                         raise NativeDenied("NATIVE_CONSENT_EXPIRED")
                     db.execute(
@@ -136,6 +191,8 @@ class NativeJournal:
                 raise NativeDenied("NATIVE_ATTEMPT_ALREADY_CONSUMED") from error
             if clock() >= consent.expires:
                 raise NativeDenied("NATIVE_CONSENT_EXPIRED")
+            if self.control_state() != (epoch, False):
+                raise NativeDenied("NATIVE_EMERGENCY_HOLD")
             report = launch.launch_once()
         receipt = report.receipt
         if (
@@ -151,6 +208,8 @@ class NativeJournal:
             "checks": receipt.checks, "failure": receipt.failure_code, "output_sha256": report.output_sha256,
         }
         with self._transaction() as db:
+            if self._control(db) != (epoch, False):
+                raise NativeDenied("NATIVE_EMERGENCY_HOLD")
             db.execute(
                 "UPDATE native_attempt SET receipt=? WHERE request=? AND receipt IS NULL",
                 (signed_bytes("arkaon.native-receipt/v1", document), str(consent.request)),
