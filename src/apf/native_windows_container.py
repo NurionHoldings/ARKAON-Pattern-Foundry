@@ -4,12 +4,15 @@ from __future__ import annotations
 import ctypes as c
 import os
 import subprocess
+from collections.abc import Callable
 from contextlib import contextmanager
 from ctypes import wintypes as w
 from pathlib import Path
 
 from .native_supervisor_gate import NativeDenied
 from .native_windows_job_probe import _ExtendedLimits
+
+HOST_VERSION = "1.7.0-rc.1"
 
 
 class _SIDAndAttributes(c.Structure):
@@ -53,6 +56,29 @@ def _require(value):
     if not value:
         raise c.WinError(c.get_last_error())
     return value
+
+
+def worker_exit_reason(code: int) -> str:
+    stage = {1: "WSASTARTUP_RETURN", 2: "SOCKET_WSALASTERROR", 3: "CONNECT_WSALASTERROR"}.get(code >> 16)
+    if stage is not None:
+        return f"{stage}_{code & 0xFFFF}"
+    return f"WORKER_UNVERIFIED_{code}"
+
+
+def worker_environment(system_root: str, user_profile: str, local_app_data: str) -> dict[str, str]:
+    return {"LOCALAPPDATA": local_app_data, "SystemRoot": system_root, "USERPROFILE": user_profile}
+
+
+def wait_for_worker(wait: Callable[[int], int], stop_requested: Callable[[], bool]) -> None:
+    for _ in range(60):
+        if stop_requested():
+            raise NativeDenied("LOCAL_STOP_REQUESTED")
+        status = wait(250)
+        if status == 0:
+            return
+        if status != 258:  # WAIT_TIMEOUT
+            raise NativeDenied(f"WORKER_WAIT_FAILED_{status}")
+    raise NativeDenied("WORKER_TIMEOUT")
 
 
 class WindowsContainer:
@@ -200,6 +226,7 @@ class WindowsContainer:
     def run_fixed(
         self, helper: Path, worktree: Path, sentinel: Path, port: int, profile, *,
         worker_token=None, expected_sid: str | None = None,
+        stop_requested: Callable[[], bool] = lambda: False,
     ) -> None:
         self.reject_loopback_exemption(profile)
         create_job = _function(self.k, "CreateJobObjectW", [c.c_void_p, w.LPCWSTR], w.HANDLE)
@@ -243,9 +270,8 @@ class WindowsContainer:
                     _require(profile_path(worker_token, user_path, c.byref(size)))
                     user = user_path.value
                     local = str(Path(user) / "AppData" / "Local")
-                env = c.create_unicode_buffer(
-                    f"LOCALAPPDATA={local}\0SystemRoot={system.value}\0USERPROFILE={user}\0\0",
-                )
+                variables = worker_environment(system.value, user, local)
+                env = c.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in variables.items()) + "\0\0")
                 parameters = (
                     str(helper), cmd, None, None, False, 0x08080404, env, str(worktree),
                     c.byref(startup), c.byref(info),
@@ -270,14 +296,15 @@ class WindowsContainer:
                 raise NativeDenied("CHILD_NOT_EXPECTED_CAPABILITYLESS_CONTAINER")
             if expected_sid is not None:
                 self._reject_admin(child)
+            if stop_requested():
+                raise NativeDenied("LOCAL_STOP_REQUESTED")
             if resume(info.thread) == 0xFFFFFFFF:
                 raise c.WinError(c.get_last_error())
-            if wait(info.process, 15_000) != 0:
-                raise NativeDenied("WORKER_TIMEOUT_OR_WAIT_ERROR")
+            wait_for_worker(lambda duration: wait(info.process, duration), stop_requested)
             code = w.DWORD()
             _require(exit_code(info.process, c.byref(code)))
             if code.value != 0:
-                raise NativeDenied(f"WORKER_UNVERIFIED_{code.value}")
+                raise NativeDenied(worker_exit_reason(code.value))
         finally:
             try:
                 if info.process and not assigned:

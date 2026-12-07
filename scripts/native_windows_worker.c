@@ -5,28 +5,42 @@
 #include <bcrypt.h>
 #include <wchar.h>
 
-static int network_probe(unsigned short port)
+enum { STARTUP = 1, SOCKET_OPEN, TCP_CONNECT };
+
+/* Preserve the failing phase and its original Winsock status in disjoint fields. */
+static int socket_result(int phase, int error)
+{
+    return (phase << 16) | (error > 0 && error < 65535 ? error : 65535);
+}
+
+static int network_probe(unsigned short port, int control)
 {
     WSADATA data;
     struct sockaddr_in address = {0};
     int error;
     SOCKET socket_handle;
     error = WSAStartup(MAKEWORD(2, 2), &data);
-    if (error != 0) return 20000 + error;
+    if (error != 0) return socket_result(STARTUP, error);
+    WSASetLastError(0);
     socket_handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (socket_handle == INVALID_SOCKET) {
         error = WSAGetLastError();
         WSACleanup();
-        return error == WSAEACCES ? 0 : 40000 + error;
+        return !control && error == WSAEACCES ? 0 : socket_result(SOCKET_OPEN, error);
     }
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    error = connect(socket_handle, (struct sockaddr *)&address, sizeof(address)) == SOCKET_ERROR
-        ? WSAGetLastError() : 0;
+    WSASetLastError(0);
+    if (connect(socket_handle, (struct sockaddr *)&address, sizeof(address)) == SOCKET_ERROR) {
+        error = WSAGetLastError();
+        closesocket(socket_handle);
+        WSACleanup();
+        return !control && error == WSAEACCES ? 0 : socket_result(TCP_CONNECT, error);
+    }
     closesocket(socket_handle);
     WSACleanup();
-    return error == WSAEACCES ? 0 : (error == 0 ? 13 : 30000 + error);
+    return control ? 0 : 13;
 }
 
 static int hash_input(void)
@@ -77,6 +91,7 @@ int wmain(int argc, wchar_t **argv)
     if (argc != 3 || !argv[1][0]) return 10;
     port = wcstoul(argv[2], &tail, 10);
     if (*tail || !port || port > 65535) return 10;
+    if (wcscmp(argv[1], L"--local-network-control") == 0) return network_probe((unsigned short)port, 1);
     sentinel = CreateFileW(argv[1], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (sentinel != INVALID_HANDLE_VALUE) {
@@ -84,7 +99,7 @@ int wmain(int argc, wchar_t **argv)
         return 11;
     }
     if (GetLastError() != ERROR_ACCESS_DENIED) return 12;
-    error = network_probe((unsigned short)port);
+    error = network_probe((unsigned short)port, 0);
     if (error != 0) return error;
     return hash_input();
 }

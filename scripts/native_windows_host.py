@@ -12,6 +12,7 @@ import socket
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,8 +33,14 @@ from apf.native_supervisor_gate import (
     NativeJournal,
     NativeProcessReport,
 )
-from apf.native_windows_container import WindowsContainer
+from apf.native_windows_container import (
+    HOST_VERSION,
+    WindowsContainer,
+    worker_environment,
+    worker_exit_reason,
+)
 from apf.orchestrator_storage import deserialize_task_contract
+from apf.remote_control import RemoteRequest, bind_native_request, verified_return
 from apf.worker_runtime import ExecutionReceipt
 
 ROOT = Path(r"C:\ProgramData\ARKAON-Native-V1")
@@ -83,14 +90,26 @@ def _verified_output(worktree: Path, expected: str) -> str:
 
 
 @contextmanager
-def _listener():
+def _listener(control: Path | None = None):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(2)
-        with socket.create_connection(listener.getsockname(), timeout=2):
+        if control is not None:
+            result = subprocess.run(
+                [str(control), "--local-network-control", str(listener.getsockname()[1])],
+                env=worker_environment(os.environ["SystemRoot"], os.environ["USERPROFILE"], os.environ["LOCALAPPDATA"]),
+                capture_output=True, timeout=5, check=False,
+            )
+            if result.returncode:
+                raise NativeDenied(f"NONISOLATED_{worker_exit_reason(result.returncode)}")
             connection, _ = listener.accept()
             connection.close()
+            print("Non-isolated same PE: WSAStartup=0 socket=valid connect=0 listener=accepted", file=sys.stderr)
+        else:
+            with socket.create_connection(listener.getsockname(), timeout=2):
+                connection, _ = listener.accept()
+                connection.close()
         yield listener.getsockname()[1]
 
 
@@ -105,11 +124,12 @@ class _Prepared:
     profile: ctypes.c_void_p
     token: ctypes.c_void_p
     sid: str
+    stop_requested: Callable[[], bool]
 
     def launch_once(self) -> NativeProcessReport:
         self.api.run_fixed(
             self.helper, self.workspace, self.sentinel, self.port, self.profile,
-            worker_token=self.token, expected_sid=self.sid,
+            worker_token=self.token, expected_sid=self.sid, stop_requested=self.stop_requested,
         )
         return NativeProcessReport(
             ExecutionReceipt(
@@ -122,8 +142,11 @@ class _Prepared:
 
 
 class WindowsReadOnlyHost:
-    def __init__(self, path: Path, workspace: Path, sentinel: Path, helper_digest: str) -> None:
+    def __init__(
+        self, path: Path, workspace: Path, sentinel: Path, helper_digest: str, stop_requested: Callable[[], bool],
+    ) -> None:
         self.path, self.workspace, self.sentinel, self.helper_digest = path, workspace, sentinel, helper_digest
+        self.stop_requested = stop_requested
 
     @contextmanager
     def prepare(self, task: TaskContract, policy: ExecutionSandboxPolicy, *, worker_sid: str, head: str):
@@ -138,12 +161,15 @@ class WindowsReadOnlyHost:
             raise NativeDenied("PINNED_WORKER_HASH_MISMATCH")
         _ordinary(self.sentinel)
         _verify_input(self.workspace, task.intent_fingerprint)
+        if self.stop_requested():
+            raise NativeDenied("LOCAL_STOP_REQUESTED")
         if not sys.stdin.isatty():
             raise NativeDenied("DIRECT_LOCAL_WORKER_AUTHENTICATION_REQUIRED")
         api = WindowsContainer()
         with api.batch_worker(getpass.getpass("Dedicated Windows Worker credential: "), worker_sid) as token, \
                 api.profile(PROFILE) as (sid, _), _listener() as port:
-            yield _Prepared(api, self.path, self.workspace, self.sentinel, port, task, sid, token, worker_sid)
+            yield _Prepared(api, self.path, self.workspace, self.sentinel, port, task, sid, token, worker_sid,
+                            self.stop_requested)
 
 
 def _fixture_acl(path: Path, sid: str, permissions: str) -> None:
@@ -159,15 +185,16 @@ def _self_test(helper_source: Path | None = None) -> dict:
     payload = b"ARKAON fixed launcher self-test\n"
     expected = sha256(payload).hexdigest()
     temp = Path(os.environ["LOCALAPPDATA"]) / "Temp"
+    source = _ordinary(helper_source if helper_source is not None else _helper_path())
     with (
         TemporaryDirectory(prefix="arkaon-lowbox-", dir=temp) as directory,
         api.profile("ARKAON.Native.Fixture." + uuid4().hex, temporary=True) as (profile, sid),
-        _listener() as port,
+        _listener(source) as port,
     ):
         root = Path(directory)
         work, helper, sentinel = root / "work", root / HELPER, root / "outside.txt"
         work.mkdir()
-        shutil.copyfile(helper_source if helper_source is not None else _helper_path(), helper)
+        shutil.copyfile(source, helper)
         (work / "input.txt").write_bytes(payload)
         sentinel.write_bytes(b"fixture outside permission scope")
         _fixture_acl(root, sid, "RX")  # Not inherited by the sentinel.
@@ -189,7 +216,22 @@ def _public_key(path: Path) -> Ed25519PublicKey:
     return key
 
 
-def _production(action: str) -> dict:
+def _stop_path(zone: Path, request: UUID) -> Path:
+    return zone / f"native-stop-{request}"
+
+
+def _write_stop_request(zone: Path, journal: NativeJournal, request: UUID) -> dict:
+    if str(request) not in journal.pending_recovery():
+        raise NativeDenied("NO_RESERVED_NATIVE_ATTEMPT_TO_STOP")
+    try:
+        with _stop_path(zone, request).open("xb"):
+            pass
+    except FileExistsError:
+        _ordinary(_stop_path(zone, request))
+    return {"request": str(request), "stop_requested": True, "completion_confirmed": False, "sent": 0}
+
+
+def _production(action: str, request: UUID | None = None) -> dict:
     if not getattr(sys, "frozen", False) or _helper_path() != ROOT / "program" / "host" / HELPER:
         raise NativeDenied("PROTECTED_INSTALLATION_REQUIRED")
     shell = ctypes.WinDLL("shell32", winmode=0x800)
@@ -205,7 +247,11 @@ def _production(action: str) -> dict:
     )
     if action == "recover":
         return {"pending_recovery": journal.pending_recovery(), "automatically_restarted": 0}
+    if action == "stop" and request is not None:
+        return _write_stop_request(zone, journal, request)
     if action == "outbox":
+        if request is not None:
+            return verified_return(journal, request)
         return {"verified": journal.outbox(), "sent": 0}
     if action == "verify":
         record = json.loads(_bounded(zone / "native-verification.json", 4096))
@@ -221,8 +267,19 @@ def _production(action: str) -> dict:
     )
     if consent.worker_sid != settings["worker_sid"]:
         raise NativeDenied("PROTECTED_WORKER_NOT_REGISTERED")
+    if (task.approval_ref or "").startswith("rc-v1:") or "remote" in envelope:
+        remote = envelope["remote"]
+        bind_native_request(
+            RemoteRequest(**remote["intake"]), latest_comment=remote["observed_comment"], task=task,
+            consent=consent, observed_repo=settings["repository"], observed_branch=settings["branch"],
+            observed_head=settings["head"],
+        )
     work = _ordinary(ROOT / "workspace" / str(consent.request), directory=True)
-    host = WindowsReadOnlyHost(_helper_path(), work, zone / "deny.probe", settings["helper_sha256"])
+    marker = _stop_path(zone, consent.request)
+    host = WindowsReadOnlyHost(
+        _helper_path(), work, zone / "deny.probe", settings["helper_sha256"],
+        lambda: marker.exists() or marker.is_symlink(),
+    )
     receipt = journal.dispatch(
         task, consent, bytes.fromhex(envelope["signature"]), observed_head=settings["head"], worktree=work,
         host=host,
@@ -232,10 +289,16 @@ def _production(action: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("self-test", "dispatch", "recover", "verify", "outbox"))
+    parser.add_argument("--version", action="version", version=HOST_VERSION)
+    parser.add_argument("action", choices=("self-test", "dispatch", "recover", "stop", "verify", "outbox"))
+    parser.add_argument("--request", type=UUID)
     args = parser.parse_args()
+    if (args.action == "stop" and args.request is None) or (
+        args.request is not None and args.action not in {"stop", "outbox"}
+    ):
+        parser.error("--request is required for stop and optional for outbox only")
     try:
-        result = _self_test() if args.action == "self-test" else _production(args.action)
+        result = _self_test() if args.action == "self-test" else _production(args.action, args.request)
         print(json.dumps(result, sort_keys=True))
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Native host refused: {error}\n")

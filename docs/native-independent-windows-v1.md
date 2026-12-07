@@ -114,6 +114,14 @@ Python, PyInstaller와 MSVC/Windows SDK를 이용해 오프라인으로 `host/` 
 범위 외 파일 읽기 및 루프백 연결 거부다. 배치 토큰·서비스·계정 또는 운영 서명을
 인증하는 시험은 아니다. 6차에서는 §1·§2의 초기 구성만 허용한다.
 
+7차 후보(`--version`: `1.7.0-rc.1`)는 같은 Win32 PE로 비격리 리스너 연결을 확인한
+다음 Job/LPAC에서 동일 주소를 시험한다. 6차 `30107`은 TCP 연결 오류 `107`과 Winsock
+초기화 실패 `10107`을 같은 종료코드에 겹쳐 담았다. 7차는 `WSAStartup` 반환값과
+`socket`·`connect` 실패 직후의 `WSAGetLastError`를 분리한다. `WSASTARTUP_RETURN_10107`
+은 **소켓이 생성되지 않았다는 진단**이며 접근 거부 통과가 아니다. LPAC, capability 0,
+루프백 예외 금지 및 기존 명시적 차단 기준은 유지한다. 독립 CI 전체와 운영 격리가
+모두 검증되기 전 설치하지 않는다.
+
 검토 후 설치할 경우 보호 Supervisor의 실행 파일 위치는
 `C:\ProgramData\ARKAON-Native-V1\program\host\arkaon-native-host.exe`다. `dispatch`는
 현재 **대화형 브로커**다. 전용 계정의 로컬 배치 로그온을 요구하며 인증 실패 시
@@ -188,3 +196,43 @@ Git 추적 목록과 숨김 파일을 포함한 파일시스템을 대조하고 
 중복, 제외 사유와 선언 의존성을 기록한다. 링크·서브모듈은 따라가지 않는다.
 후보 JSON은 로컬 검토 자료이며 운영 원장 등록, 저장장치 등록, 복사 또는 이전을
 수행하지 않는다. 의존성 선언은 기재된 참조이며 설치 확인은 아니다.
+
+## 6. ARKAON Remote Control V1
+
+`python scripts/remote_control_v1.py receive-once`는 기존 읽기 전용 `gh` 전송으로
+Foundry #191을 한 번 조회하고 별도 로컬 수신함에 후보만 보관한다. 감시기, 기존 큐,
+예약 작업, 승인 정책은 바꾸지 않는다. 예시 요청(작업마다 다른 UUID를 사용):
+
+```text
+state: TASK_REQUEST
+task_id: <새 UUID>
+repository: NurionHoldings/ARKAON-Pattern-Foundry
+branch: feat/image-quality-guard
+base_sha: <검토할 40자리 커밋 SHA>
+objective: ARK-RC-04
+cursor_auto_execute: false
+```
+
+수신기는 승인된 작성자·브랜치·SHA를 검사하고 원문 SHA-256만 저장한다. 수정·삭제된
+댓글이나 같은 UUID의 다른 요청은 충돌로 남고 자동 재승인되지 않는다. 기술 지원,
+혼합 메시지, 원격 명령·경로·비용·승인 플래그는 권한으로 받아들이지 않는다.
+
+- `ARK-RC-01`: 요청 수신과 중복·수정·삭제 감지. 승인이나 실행을 생성하지 않는다.
+- `ARK-RC-02`: `local-status`로 고정 preflight 상태만 출력한다. 사용자·호스트 신원,
+  보호 경로·키, 시스템 설정은 원격 반환하지 않는다.
+- `ARK-RC-03`: §5의 **승인된 로컬** Asset DNA 후보 JSON을 `asset-summary <파일>`로
+  요약한다. GitHub 댓글로 스캔 범위나 개인 경로를 지정할 수 없다.
+- `ARK-RC-04`: 보호 브로커는 로컬 Supervisor가 전달한 최근 댓글 스냅샷, 저장한 수신
+  레코드, 저장소/브랜치/HEAD, `TaskContract.approval_ref`를 대조한다. 이후에도 기존
+  NativeJournal의 서명·정책·일회용 소비가 필요하다. 후보를 보호 요청으로 승격하는
+  자동화는 활성화하지 않는다.
+- `ARK-RC-05`: 설치 검증 후에만 보호 브로커의 `stop --request <UUID>`와 `recover`를
+  로컬 운영자가 사용한다. 보호 원장의 예약 건에만 Job 종료를 요청한다. 중단 요청은
+  완료 증거가 아니고 미확정 건은 재실행하지 않는다.
+- `ARK-RC-06`: `outbox --request <UUID>`로 독립 서명이 검증된 해시/서명만 조회한다.
+  실제 GitHub 게시를 수행하는 모듈은 연결하지 않는다.
+- `ARK-RC-07`: `track-serial <승인된 폐쇄 스냅샷> <승인 프로젝트> <고유번호>`로
+  일치하는 버전과 해시만 조회한다. 운영 원장은 변경하지 않는다.
+- `ARK-RC-08`: 로컬 보호 측에서 기존 Portable Migration의 승인 계획 SHA, 실제 볼륨
+  식별, 파일 해시 대조 및 원본 보존을 재사용한다. 댓글로 복사 경로나 장치를 설정하지
+  못하며, 장치 등록이나 실제 백업 실행은 승인된 로컬 계획 없이는 하지 않는다.

@@ -6,6 +6,7 @@ import pytest
 
 from apf.asset_dna import AssetCatalog, AssetDNAError, audit_project, fingerprint
 from apf.portable_migration import VolumeIdentity, migrate, prepare_migration, snapshot_sqlite
+from apf.remote_control import copy_backup, track_serial
 
 PROJECT = "fixture"
 HEAD = "a" * 40
@@ -97,6 +98,24 @@ def test_changed_volume_plan_and_unapproved_destination_are_refused(tree):
     with pytest.raises(AssetDNAError, match="DESTINATION_CONFLICT"):
         migrate(plan, source, target, probe=lambda path: SRC if path == source else DST, approved_plan_sha256=plan.digest)
     assert (target / "unrelated.txt").read_bytes() == b"keep"
+
+
+def test_remote_asset_adapters_use_local_serial_and_approved_backup_plan(tree):
+    source, target, catalog, code, _ = tree
+    tracked = track_serial(catalog.active(), code.serial, approved_project=PROJECT)
+    assert tracked["serial"] == code.serial and tracked["sha256"] == code.sha256 and tracked["sent"] is False
+    plan = prepare_migration(source, PROJECT, catalog.active(), source=SRC, target=DST, tracked_paths=TRACKED)
+
+    def probe(path):
+        return SRC if path == source else DST
+
+    with pytest.raises(AssetDNAError, match="APPROVED_PLAN_MISMATCH"):
+        copy_backup(plan, source, target, probe=probe, locally_approved_plan_sha256="0" * 64)
+    assert not list(target.iterdir())
+    backup = copy_backup(plan, source, target, probe=probe, locally_approved_plan_sha256=plan.digest)
+    assert backup["certificate"]["asset_count"] == 2 and backup["sent"] is False
+    assert (source / "src/module.py").read_bytes() == (target / "src/module.py").read_bytes()
+    assert not (target / ".env").exists()
 
 
 def test_sqlite_online_snapshot_requires_distinct_output_and_restores_rows(tree):

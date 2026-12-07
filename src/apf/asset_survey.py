@@ -35,7 +35,7 @@ def _git_index(root: Path) -> tuple[frozenset[str], dict[str, str]]:
     return frozenset(tracked), excluded
 
 
-def _load_snapshot(path: Path) -> tuple[AssetIdentity, ...]:
+def load_catalog_snapshot(path: Path) -> tuple[AssetIdentity, ...]:
     if not path.is_absolute() or any(reparse_or_symlink(item.lstat()) for item in (path, *path.parents)):
         raise AssetDNAError("ABSOLUTE_NON_REPARSE_SNAPSHOT_REQUIRED")
     path = path.resolve(strict=True)
@@ -156,7 +156,7 @@ def survey_manifest(manifest: Path, output: Path) -> dict:
     if any(root.resolve(strict=True) == output or root.resolve(strict=True) in output.parents for _, root in roots):
         raise AssetDNAError("RESULT_MUST_BE_OUTSIDE_PROJECT_ROOT")
     snapshot = spec.get("immutable_catalog_snapshot")
-    records = _load_snapshot(Path(snapshot)) if snapshot else None
+    records = load_catalog_snapshot(Path(snapshot)) if snapshot else None
     result = {
         "schema": "arkaon.asset-survey-candidates/v1", "status": "review-only",
         "projects": [survey_project(root, item["project"], git_root=item.get("git_root", True),
