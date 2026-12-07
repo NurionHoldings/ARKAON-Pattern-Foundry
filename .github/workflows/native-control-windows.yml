@@ -36,6 +36,8 @@ jobs:
           pytest -q
           tests/test_local_control_recording.py
           tests/test_native_guard_handoff.py
+          tests/test_native_supervisor_gate.py
+          tests/test_asset_dna_migration.py
           tests/test_development_control.py
           tests/test_supervisor_activation.py
           tests/test_worker_runtime.py
