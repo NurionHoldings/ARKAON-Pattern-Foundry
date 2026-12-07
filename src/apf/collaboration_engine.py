@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import time
 from hashlib import sha256
 from pathlib import Path
 
 from apf.development_delegation import ALLOWED, BILLING_BLOCK_VERIFIED
-from apf.development_relay import _lock_is_stale, discard_stale_lock_object, release_owned_lock
+from apf.development_relay import _atomic_write_json, _record_lock
 
 SCHEMA = "arkaon.collaboration/1"
 STORE_SCHEMA = "arkaon.collaboration-store/1"
@@ -453,7 +451,6 @@ def mock_cycle(document: dict, store: dict, *, roster: dict, failure_signature: 
 
 
 def save_store(path: Path, store: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     body = {
         "schema_version": STORE_SCHEMA,
         "experiences": [],
@@ -463,9 +460,7 @@ def save_store(path: Path, store: dict) -> None:
         "tasks": {},
         **store,
     }
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    _atomic_write_json(path, body)
 
 
 def load_store(path: Path) -> dict:
@@ -482,33 +477,11 @@ def load_store(path: Path) -> dict:
 
 def commit_store(path: Path, change) -> dict:
     """Apply one store change under an exclusive lock so concurrent writers do not drop records."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_suffix(".lock")
-    descriptor = None
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        try:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-            descriptor = os.open(str(lock), flags)
-            os.write(descriptor, f"{os.getpid()}\n".encode("ascii"))
-            break
-        except FileExistsError:
-            if _lock_is_stale(lock):
-                discard_stale_lock_object(lock)
-            else:
-                time.sleep(0.01)
-    if descriptor is None:
-        raise CollaborationError("collaboration store lock busy")
-    try:
+    with _record_lock(path, error_type=CollaborationError):
         store = load_store(path)
         result = change(store)
         save_store(path, store)
         return result
-    finally:
-        os.close(descriptor)
-        release_owned_lock(lock, f"{os.getpid()}\n")
 
 
 def resume(path: Path, task_id: str, *, roster: dict, identity_id: str, secret: str) -> dict:

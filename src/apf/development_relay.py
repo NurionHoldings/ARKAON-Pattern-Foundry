@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -87,11 +89,36 @@ def load_queue(path: Path) -> dict:
 
 
 def save_queue(path: Path, queue: dict) -> None:
+    _atomic_write_json(path, {"schema_version": "arkaon.development-relay/1", **queue})
+
+
+def _atomic_write_json(path: Path, body: dict) -> None:
+    """Replace only after the complete payload reaches a same-directory staging file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"schema_version": "arkaon.development-relay/1", **queue}
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+            mode="w", encoding="utf-8", delete=False,
+        ) as staging:
+            temporary = Path(staging.name)
+            json.dump(body, staging, ensure_ascii=False, indent=2, sort_keys=True)
+            staging.flush()
+            os.fsync(staging.fileno())
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                temporary.replace(path)
+                return
+            except OSError as error:
+                # The receive-only watcher and local tools may briefly have the old
+                # document open using ordinary read handles without FILE_SHARE_DELETE.
+                if getattr(error, "winerror", None) not in {32, 33} or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def bind_approval(*, task_id: str, comment_id: int, body: str, repository: str, branch: str, expires_at: str) -> dict:
@@ -160,6 +187,33 @@ def parse_blocks(body: str) -> list[dict]:
 
 def _fail(queue: dict, comment_id: int, reason: str) -> None:
     queue["failures"].append({"comment_id": comment_id, "reason": reason})
+
+
+def is_technical_support(blocks: list[dict]) -> bool:
+    # A mixed/ambiguous comment containing support must never reach task intake.
+    return any(block.get("state") == "TECHNICAL_SUPPORT" for block in blocks)
+
+
+def technical_support_reference(comment: dict, blocks: list[dict]) -> dict | None:
+    """Keep provenance, never an executable task, approval, or selected command."""
+    if len(blocks) != 1 or not is_technical_support(blocks):
+        return None
+    block = blocks[0]
+    comment_id = comment.get("id")
+    repository, branch = block.get("repository"), block.get("branch")
+    if (
+        block.get("_duplicate") or block.get("cursor_auto_execute") not in {None, "false"}
+        or comment.get("author") not in ALLOWED_AUTHORS
+        or branch not in ALLOWED_BRANCHES.get(repository, ()) or not block.get("task_id")
+        or type(comment_id) is not int or comment_id <= 0
+    ):
+        return None
+    return {
+        "comment_id": comment_id,
+        "body_sha256": sha256(comment["body"].encode("utf-8")).hexdigest(),
+        "repository": repository, "branch": branch, "task_id": block["task_id"],
+        "kind": "reference-only", "execution_allowed": False,
+    }
 
 
 def _document(block: dict) -> tuple[dict, str]:
@@ -264,35 +318,70 @@ def discard_stale_lock_object(lock: Path) -> bool:
         kernel.CloseHandle(handle)
 
 
-def locked_update(path: Path, change) -> dict:
-    """Apply one queue change under an exclusive lock and replace the file atomically."""
+@contextmanager
+def _record_lock(path: Path, *, error_type=RelayError):
+    """Keep the legacy lock path so already deployed writers still serialize."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(".lock")
+    deadline = time.monotonic() + 10
+    if os.name == "nt":
+        kernel = _kernel()
+        import ctypes
+        from ctypes import wintypes
+
+        invalid = wintypes.HANDLE(-1).value
+        kernel.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        while True:
+            # CREATE_NEW + no sharing prevents a reader/reaper from ever opening
+            # this object. FILE_FLAG_DELETE_ON_CLOSE also covers process death.
+            handle = kernel.CreateFileW(str(lock), 0x40010000, 0, None, 1, 0x04000080, None)
+            if handle not in (None, invalid):
+                try:
+                    yield
+                finally:
+                    kernel.CloseHandle(handle)
+                return
+            status = ctypes.get_last_error()
+            if status not in {5, 32, 80, 183, 303}:
+                raise ctypes.WinError(status)
+            if time.monotonic() >= deadline:
+                raise error_type("record lock busy")
+            # Only legacy PID lock files are readable by the stale-lock helper.
+            discard_stale_lock_object(lock)
+            time.sleep(0.01)
+
     descriptor = None
-    deadline = time.time() + 10
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-            descriptor = os.open(str(lock), flags)
-            os.write(descriptor, f"{os.getpid()}\n".encode("ascii"))
+            descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             break
         except FileExistsError:
-            if _lock_is_stale(lock):
-                discard_stale_lock_object(lock)
-            else:
+            if not discard_stale_lock_object(lock):
                 time.sleep(0.01)
     if descriptor is None:
-        raise RelayError("queue lock busy")
+        raise error_type("record lock busy")
+    token = f"{os.getpid()}\n"
     try:
+        os.write(descriptor, token.encode("ascii"))
+        yield
+    finally:
+        os.close(descriptor)
+        release_owned_lock(lock, token)
+
+
+def locked_update(path: Path, change) -> dict:
+    """Serialize the whole read/change/replace, including approval consumption."""
+    with _record_lock(path):
         queue = load_queue(path)
         change(queue)
         save_queue(path, queue)
         return queue
-    finally:
-        os.close(descriptor)
-        release_owned_lock(lock, f"{os.getpid()}\n")
 
 
 def _kernel():
@@ -423,6 +512,9 @@ def ingest(comments: list[dict], queue: dict, *, approval: dict | None = None, n
         comment_id = int(comment["id"])
         if comment_id in queue["seen_comments"]:
             continue
+        blocks = parse_blocks(str(comment.get("body") or ""))
+        if is_technical_support(blocks):
+            continue
         try:
             approval_digest = _screen_approval(queue, approval, comment, now)
         except RelayError as error:
@@ -439,7 +531,7 @@ def ingest(comments: list[dict], queue: dict, *, approval: dict | None = None, n
         if queue["stopped"]:
             _fail(queue, comment_id, "emergency stop")
             continue
-        for block in parse_blocks(str(comment.get("body") or "")):
+        for block in blocks:
             if block.get("_duplicate"):
                 _fail(queue, comment_id, "duplicate field")
                 continue

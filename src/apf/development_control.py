@@ -1049,7 +1049,7 @@ LIVE_WATCHER_PID = 22348
 
 def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid: int, expected_started_at: str, operator: dict, stop, start, health, live_path: Path | None = None, state_path: Path | None = None, reserved_pids: set[int] | None = None, terminate=None, crash_at: str = "") -> dict:
     """Reserve, stop, start, confirm, or restore. The live watcher pid is refused before any of those steps."""
-    from apf.development_relay import RelayError, load_queue, locked_update, save_queue
+    from apf.development_relay import RelayError, locked_update
 
     outcome = {
         "activation_performed": False,
@@ -1083,7 +1083,7 @@ def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid:
         return outcome
 
     def reserve(queue: dict) -> None:
-        used = {str(item) for item in queue.get("used_approvals") or []}
+        used = {str(item) for item in _union(backup.get("used_approvals"), queue.get("used_approvals"))}
         reservations = list(queue.get("approval_reservations") or [])
         if digest in used:
             raise RelayError("approval already used")
@@ -1122,16 +1122,17 @@ def run_cutover(*, queue_path: Path, backup: dict, observed: dict, expected_pid:
         outcome["reason"] = "isolated cutover confirmed"
         return outcome
     except Exception:
-        current = load_queue(queue_path)
-        restored = recover_queue(backup, current)
-        restored["approval_reservations"] = [
-            item for item in restored.get("approval_reservations") or []
-            if not (isinstance(item, dict) and item.get("digest") == digest)
-        ]
-        restored["used_approvals"] = [item for item in restored.get("used_approvals") or [] if str(item) != digest]
-        save_queue(queue_path, restored)
+        def restore(queue: dict) -> None:
+            restored = recover_queue(backup, queue)
+            restored["approval_reservations"] = [
+                item for item in restored.get("approval_reservations") or []
+                if not (isinstance(item, dict) and item.get("digest") == digest)
+            ]
+            queue.update(restored)
+
+        restored = locked_update(queue_path, restore)
         outcome["recovered"] = True
-        outcome["approval_consumed"] = False
+        outcome["approval_consumed"] = digest in restored["used_approvals"]
         outcome["reason"] = "new watcher failed and the queue was restored"
         return outcome
 
@@ -1653,10 +1654,15 @@ def recover_queue(backup: dict, current: dict) -> dict:
 
     merged = empty_queue()
     merged.update(current or {})
-    for key in ("waiting_comments", "used_approvals", "seen_comments", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings", "approval_reservations", "pilot_cycles", "pilot_reservations"):
+    for key in ("waiting_comments", "used_approvals", "seen_comments", "history", "failures", "unprocessed", "retries", "posted_replies", "bridge_queue", "verified_results", "approval_bindings", "approval_reservations", "pilot_cycles", "pilot_reservations"):
         merged[key] = _union(backup.get(key), (current or {}).get(key))
+    merged["tasks"] = {**(backup.get("tasks") or {}), **((current or {}).get("tasks") or {})}
     preserved = dict(backup.get("preserved_fields") or {})
-    preserved.update((current or {}).get("preserved_fields") or {})
+    latest = (current or {}).get("preserved_fields") or {}
+    old_refs, new_refs = preserved.get("technical_support"), latest.get("technical_support")
+    preserved.update(latest)
+    if isinstance(old_refs, dict) and isinstance(new_refs, dict):
+        preserved["technical_support"] = {**old_refs, **new_refs}
     merged["preserved_fields"] = preserved
     if not merged.get("open_work"):
         merged["open_work"] = list(empty_queue()["open_work"])

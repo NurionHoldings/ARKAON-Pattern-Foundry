@@ -12,7 +12,13 @@ from time import monotonic, time
 
 from apf.collaboration_bridge import observe_bridge
 from apf.development_executor import CURSOR_PROBE
-from apf.development_relay import grant, ingest, parse_blocks
+from apf.development_relay import (
+    grant,
+    ingest,
+    is_technical_support,
+    parse_blocks,
+    technical_support_reference,
+)
 
 COMMENT_ENDPOINT = "repos/NurionHoldings/ARKAON-Pattern-Foundry/issues/191/comments"
 FAST_RECEIVE_TARGET_SECONDS = 15
@@ -198,6 +204,17 @@ def waiting_comment(block: dict, comment_id: int) -> str:
 
 def plan_watch(comments: list[dict], queue: dict, approvals: list[dict], now: datetime, *, receive_only: bool = False) -> list[dict]:
     """Choose status comments. GitHub text is data and is never executed."""
+    task_comments = []
+    for comment in comments:
+        blocks = parse_blocks(str(comment.get("body") or ""))
+        if not is_technical_support(blocks):
+            task_comments.append(comment)
+            continue
+        reference = technical_support_reference(comment, blocks)
+        if reference is not None:
+            references = queue.setdefault("preserved_fields", {}).setdefault("technical_support", {})
+            references.setdefault(str(reference["comment_id"]), reference)
+    comments = task_comments
     if not queue.get("watermark_set"):
         queue["watermark"] = max((int(item["id"]) for item in comments), default=0)
         queue["watermark_set"] = True
@@ -286,7 +303,10 @@ def release_single_instance(pid_path: Path, pid: int) -> None:
 
 
 def _request_block(body: str) -> dict | None:
-    for block in parse_blocks(body):
+    blocks = parse_blocks(body)
+    if is_technical_support(blocks):
+        return None
+    for block in blocks:
         if block.get("_duplicate"):
             return None
         if block.get("state") in {"TASK_REQUEST", "NEXT_TASK"} and block.get("task_id") and block.get("repository"):
