@@ -260,9 +260,12 @@ DLL 로드 성공 어느 것도 네트워크 차단 합격 증거가 아니다.
 ```powershell
 $session = 'ARKAON-Winsock-' + [guid]::NewGuid().ToString('N')
 $etl = Join-Path $privateTraceDirectory "$session.etl"
-logman start $session -ets -o $etl -f bincirc -max 32 `
-  -p 'Microsoft-Windows-Kernel-Registry' 0x2400 5 `
-  -p 'Microsoft-Windows-Kernel-Process' 0x40 5
+$providers = Join-Path $privateTraceDirectory "$session.providers.txt"
+@(
+    'Microsoft-Windows-Kernel-Registry 0x2400 5'
+    'Microsoft-Windows-Kernel-Process 0x40 5'
+) | Set-Content -LiteralPath $providers -Encoding ascii
+logman create trace $session -ets -o $etl -f bincirc -max 32 -pf $providers
 ```
 
 3. 세션 시작이 성공한 경우에만, **승격되지 않은** 일반 PowerShell에서 고정
