@@ -90,8 +90,10 @@ Administrators만, `program`은 Worker 읽기/실행만, `workspace`에만 Worke
 
 ## 3. 보호 런처·승인·검증자 연결 후에만 예약 작업 등록
 
-현재 `arkaon-native-host.exe`와 보호 Native Supervisor 연결은 설치돼 있지 않다.
-다음 단계는 실제로 검토된 고정 산출물이 준비된 후에만 운영자가 한다.
+`scripts/build_native_windows_host.ps1 -Output <새 로컬 빌드 디렉터리>`는 현재 설치된
+Python, PyInstaller와 MSVC/Windows SDK를 이용해 오프라인으로 `host/` Windows PE
+번들을 빌드한다. ZIP 전체 SHA-256이 `host/`의 DLL도 고정하므로 EXE 하나만 대조하지
+않는다. ZIP은 설치용 후보이며 빌드 명령은 계정, ACL, 예약 작업을 변경하지 않는다.
 
 - 보호 Supervisor는 기존 `TaskContract`·lease·`SQLiteOrchestratorStorage` 및
   일회용 소비 순서를 재사용한다. `PilotJournal`은 GPT 포함 사용량 파일럿 전용 범위를
@@ -107,35 +109,34 @@ Administrators만, `program`은 Worker 읽기/실행만, `workspace`에만 Worke
   outbox와 발신은 별도 보호 주체가 수행한다. Worker의 파일시스템 및 네트워크
   격리가 거부 시험에서 확인된 후에만 비대화형 등록으로 넘어간다.
 
-검토된 런처가 `C:\ProgramData\ARKAON-Native-V1\program\arkaon-native-host.exe`에
-준비되면 배포 승인에서 받은 SHA-256을 비교한 후 아래처럼 **신규 전용 작업만** 등록한다.
-초기 등록 메뉴에서는 트리거를 넣지 않는다. 관리자 조작 없이 실행 가능한지 입증하는
-단계는 서명과 권한 연결을 마친 뒤 운영자가 통제하는 1회 `Start-ScheduledTask`로 시작한다.
+번들의 `arkaon-native-host.exe self-test`는 임시 AppContainer, 별도의 테스트 파일과
+로컬 리스너로 동작한다. 기대 결과는 고정 입력 해시 출력, 허용 폴더 안의 출력 작성,
+범위 외 파일 읽기 및 루프백 연결 거부다. 배치 토큰·서비스·계정 또는 운영 서명을
+인증하는 시험은 아니다. 6차에서는 §1·§2의 초기 구성만 허용한다.
 
-```powershell
-$workerName = "$env:COMPUTERNAME\ARKAONNativeWorkerV1"
-$task = 'ARKAON-Native-Independent-V1'
-$program = 'C:\ProgramData\ARKAON-Native-V1\program'
-$exe = Join-Path $program 'arkaon-native-host.exe'
-if ((@(Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $task)).Count -ne 0) {
-    throw 'Task already exists.'
-}
-if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Reviewed host not installed.' }
-$expected = Read-Host '검토자가 별도로 전달한 런처 SHA-256'
-if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or
-    (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $expected) {
-    throw 'Reviewed host SHA-256 does not match.'
-}
-$action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $program
-$identity = New-ScheduledTaskPrincipal -UserId $workerName -LogonType S4U -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
-    -MultipleInstances IgnoreNew -Disable
-Register-ScheduledTask -TaskPath '\' -TaskName $task -Action $action -Principal $identity -Settings $settings
-```
+검토 후 설치할 경우 보호 Supervisor의 실행 파일 위치는
+`C:\ProgramData\ARKAON-Native-V1\program\host\arkaon-native-host.exe`다. `dispatch`는
+현재 **대화형 브로커**다. 전용 계정의 로컬 배치 로그온을 요구하며 인증 실패 시
+호출자 토큰으로 대체하지 않는다. 운영 경계는 다음과 같다.
 
-`S4U`는 세션 종료 후 실행을 위한 등록 방식이지 일반 네트워크 격리가 아니다.
-일괄 로그온 권한이 실제로 거부되면 실패 코드를 남기고, 관리자에게 해당 전용 SID의
-정책만 확인하도록 요청한다. 시스템 전체 로그온 정책이나 기존 감시기는 바꾸지 않는다.
+- 보호 Supervisor가 C: 보호 영역의 `native-settings.json`에 승인된 Worker SID, 소스
+  HEAD, Worker PE 해시를 등록하고, `owner.der`, `verifier.der`에는 서로 다른 승인·검증
+  공개키만 둔다. 개인키는 이 번들에 없으며 생성/등록도 하지 않는다.
+- 보호 측의 `native-request.json`은 NativeJournal의 서명된 기존 작업 계약과 Native
+  범위를 전달한다. 고정 동작은 `ANALYZE` / `READ_WORKTREE` / `input.txt` 하나의 해시
+  계산뿐이다. 보호 측은 요청 UUID로 만든 전용 작업 디렉터리에 입력을 준비한다.
+  실행 전 일회용 시도를 커밋하고 Worker 결과와 서명된 입력 해시를 대조한다.
+- AppContainer SID와 전용 Worker SID 둘에 대해 프로그램 실행과 요청 디렉터리 접근
+  ACL을 맞춘다. `deny.probe`와 원장에는 Worker/AppContainer 권한을 부여하지 않는다.
+  `CreateProcessAsUserW`용 보호 브로커 권한, Worker 배치 로그온 및 프로필, 요청
+  디렉터리 격리를 관리자와 확인하고 실제 거부 시험을 해야 한다.
+- `recover`는 실행 시작 후 결과가 확정되지 않은 요청을 표시하며 자동 재시도하지
+  않는다. `verify`는 독립 검증자 Ed25519 서명을 검사하고 `outbox`는 검증된 결과를
+  읽기만 한다. 독립 검증자 실키 등록과 보호 발신은 이 단계에서 실행하지 않는다.
+
+현재 바이너리를 Worker 계정 자체의 예약 작업에 넣으면 안 된다. 예약 작업은
+Worker와 별도인 보호 브로커와 비대화형 승인·토큰 공급 경로가 준비된 뒤 검토한다.
+시스템 전체 로그온 정책이나 기존 감시기는 바꾸지 않는다.
 
 첫 무해한 실증: 고정 합성 작업에 대해서만 운영자가 계정/예약 작업을 활성화하고
 실행한다. 정상 결과 외에 Workspace 허용, 보호 원장·키·다른 프로젝트 sentinel과
@@ -167,3 +168,23 @@ ETERNION이 공지한 해시는 실제 ZIP 전달을 대신하지 않는다. 운
 바뀌면 job은 실행하지 않는다. 읽기 전용 토큰, Action SHA 고정, 토큰 저장 안 함,
 secret 없음, 배포 없음. 이 CI는 코드 회귀 증거이지 보호 Windows 운영 환경 인증이
 아니다.
+
+## 5. 읽기 전용 Asset DNA 조사
+
+운영자가 각 **프로젝트 루트와 제외 범위**를 확인한 후에만 수행한다. 디스크 전체,
+사용자 홈, 보호 원장 및 인증정보 경로를 대상에 넣지 않는다. 승인된 범위에 알려진
+개인 파일이나 보호 자료가 섞인 경우 해당 상대 경로를 `exclusions`에 먼저 기록한다.
+폴더 조사 명세의 `schema`는 `arkaon.asset-survey-roots/v1`, `projects` 각 항목은
+`project`, 절대 `root`, 필요에 따라 `exclusions`(상대 경로→사유) 및 비 Git 루트
+전용 `git_root: false`를 갖는다. 이전 등록과 비교할 경우에만 운영 원장의 복제본이
+아닌 승인된 폐쇄 스냅샷을 `immutable_catalog_snapshot`으로 지정한다. 원장을 직접
+열지 않으며 스냅샷이 없으면 기존 등록 수는 미확인으로 표시한다.
+
+```powershell
+python scripts/survey_asset_candidates.py '<승인 범위 명세 JSON>' '<프로젝트 밖의 새 후보 JSON>'
+```
+
+Git 추적 목록과 숨김 파일을 포함한 파일시스템을 대조하고 SHA-256, 크기, 누락,
+중복, 제외 사유와 선언 의존성을 기록한다. 링크·서브모듈은 따라가지 않는다.
+후보 JSON은 로컬 검토 자료이며 운영 원장 등록, 저장장치 등록, 복사 또는 이전을
+수행하지 않는다. 의존성 선언은 기재된 참조이며 설치 확인은 아니다.

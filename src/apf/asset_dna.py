@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from hashlib import file_digest
@@ -194,6 +194,7 @@ class AssetAudit:
 def audit_project(
     root: Path, project: str, records: tuple[AssetIdentity, ...], *,
     tracked_paths: frozenset[str], exclusions: Mapping[str, str] | None = None,
+    observe_file: Callable[[str, int, str, bool], None] | None = None,
 ) -> AssetAudit:
     """Scan hidden and untracked files too. Supply git index paths separately from filesystem inventory."""
     excluded, errors, seen = {}, set(), {}
@@ -239,10 +240,13 @@ def audit_project(
                     duplicate.add(relative)
                 seen[key] = relative
                 item = expected.get(key)
+                observed = fingerprint(Path(entry.path)) if item is not None or observe_file is not None else None
+                if observed is not None and observe_file is not None:
+                    observe_file(relative, observed[0], observed[1], key in tracked)
                 if item is None:
                     unmatched.add(relative)
                 elif (
-                    fingerprint(Path(entry.path)) != (item.size, item.sha256)
+                    observed != (item.size, item.sha256)
                     or item.tracked != (key in tracked) or relative != item.relative_path
                 ):
                     drift.add(relative)

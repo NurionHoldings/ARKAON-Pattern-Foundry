@@ -6,7 +6,11 @@ on:
     paths:
       - '.github/workflows/native-control-windows.yml'
       - 'pyproject.toml'
+      - 'scripts/build_native_windows*.ps1'
       - 'scripts/development-watch.py'
+      - 'scripts/native_windows_host.py'
+      - 'scripts/native_windows_worker.c'
+      - 'scripts/survey_asset_candidates.py'
       - 'src/apf/**'
       - 'tests/**'
 
@@ -37,9 +41,19 @@ jobs:
           tests/test_local_control_recording.py
           tests/test_native_guard_handoff.py
           tests/test_native_supervisor_gate.py
+          tests/test_native_windows_host.py
           tests/test_asset_dna_migration.py
+          tests/test_asset_survey.py
           tests/test_development_control.py
           tests/test_supervisor_activation.py
           tests/test_worker_runtime.py
           tests/test_improvement_permissions.py
           tests/test_orchestrator_storage.py
+      - name: Run fixed Windows Worker in an isolated test AppContainer
+        shell: pwsh
+        run: |
+          $worker = Join-Path $env:RUNNER_TEMP 'native-control-worker.exe'
+          & ./scripts/build_native_windows_worker.ps1 -Output $worker
+          $env:PYTHONPATH = '.;src'
+          python -c 'from pathlib import Path; import sys; from scripts.native_windows_host import _self_test; print(_self_test(Path(sys.argv[1])))' $worker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
