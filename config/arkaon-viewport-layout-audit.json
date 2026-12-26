@@ -1,0 +1,17 @@
+{
+  "schema_version": "apf.viewport-layout-audit.v1",
+  "automatic_change_allowed": true,
+  "max_passes": 3,
+  "mobile_max_px": 900,
+  "pc_min_px": 901,
+  "probes_px": [390, 1440],
+  "touch_min_px": 44,
+  "method": [
+    "같은 선택자와 속성은 그 너비에 맞는 규칙 중 마지막이 이긴다",
+    "뷰포트 규칙 뒤의 공통 규칙은 두 화면을 함께 덮는다",
+    "서로 다른 max-width가 다른 값을 주면 경쟁 분기점이다",
+    "공통 속성은 모든 프로브에서 같은 값이어야 한다",
+    "가로 넘침과 44px 미만 터치는 측정값이 있어야 판정한다",
+    "프로브 한쪽만 있으면 완료가 아니다"
+  ]
+}

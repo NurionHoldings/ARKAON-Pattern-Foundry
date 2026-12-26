@@ -1,0 +1,29 @@
+{
+  "baseline": "cee3b5220ce18c60e3b96c6ab3a6d33be1b4d654",
+  "comparedOn": "bb58f2c114c177e06cbe77d05f2a5df00f99e471",
+  "environment": "Windows, Python 3.11.9, core.autocrlf=true",
+  "recheckedAfterVisionModule": true,
+  "sameFailureNames": true,
+  "newRegressions": 0,
+  "catalogHashMismatches": 60,
+  "catalogHashesMatchAfterLfNormalization": 60,
+  "nonAsciiGitPaths": 0,
+  "linuxCi": "ubuntu-latest pytest on pull request 185 passed",
+  "failures": [
+    {
+      "tests": ["tests/test_pattern_catalog.py", "tests/test_pattern_promotion_runner.py"],
+      "count": 8,
+      "cause": "EVIDENCE_HASH_MISMATCH. Checked-out sources use CRLF, while the stored evidence hashes match the LF bytes."
+    },
+    {
+      "tests": ["tests/test_co_creation_codegen.py", "tests/test_static_security.py"],
+      "count": 11,
+      "cause": "UnicodeDecodeError cp949. Path.read_text() uses the Windows locale, and the generated HTML is UTF-8. There are no non-ASCII filenames in git."
+    },
+    {
+      "tests": ["tests/test_care_operations.py::test_generated_program_executes_inventory_and_benefit_workflows"],
+      "count": 1,
+      "cause": "The generated program's node assertion expected entries.length 1 and received 2. The test file is unchanged from the baseline."
+    }
+  ]
+}

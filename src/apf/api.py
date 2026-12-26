@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 
+from .commerce.router import install_commerce
 from .console import (
     ConsoleReviewStore,
     ConsoleSecurity,
@@ -125,6 +126,7 @@ def create_app(
         except InvalidTransition as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    install_commerce(application)
     return application
 
 

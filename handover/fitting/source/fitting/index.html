@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko" data-appearance="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>AI 입어보기 | 명품관</title>
+<link rel="stylesheet" href="/assets/source-market.css"><link rel="stylesheet" href="/assets/vip.css"><link rel="stylesheet" href="/assets/vip-assist.css">
+<script type="module" src="/js/tryon.mjs"></script>
+</head>
+<body>
+<header class="vip-header"><div class="vip-head"><a class="vip-brand" href="/"><span class="vip-logo-mark"><img src="/assets/vip-logo.webp" alt="명품관 홈" width="1151" height="399"></span></a><nav><a class="assist-home" href="/">홈으로</a></nav></div></header>
+<main class="sm-shell assist-shell">
+<h1>AI 가상 피팅룸</h1>
+<p>구매 전에 색상·디자인·스타일이 어울리는지 보는 시험 화면입니다. 표준 체형을 쓰므로 실제 사이즈 판정은 하지 않습니다. 사진은 이 기기 안에서만 처리하고 서버에 보관하지 않습니다. 실거래는 HOLD입니다.</p>
+<p id="fitEngine">현재 엔진 canvas-2d-v1. 고도화 생성 모델은 연결 대기입니다.</p>
+<section class="assist-panel" aria-labelledby="fit-body-title">
+<h2 id="fit-body-title">1. 체형 선택</h2>
+<p>표준 체형과 슬림, 탄탄, 여유, 넓은 어깨 중에서 고릅니다.</p>
+<div class="tryon-bodies" id="fitBodies" role="group" aria-label="체형 선택"></div>
+</section>
+<section class="assist-panel" aria-labelledby="fit-photo-title">
+<h2 id="fit-photo-title">2. 본인 사진 등록</h2>
+<label class="tryon-consent"><input id="fitConsent" type="checkbox"> 본인 사진이며, 얼굴 합성 참고용으로만 이 화면에서 사용하고 서버에 저장하지 않는 것에 동의합니다.</label>
+<label class="assist-file" for="fitFile">상반신 사진 선택 (JPEG / PNG / WebP, 최대 15MB)</label>
+<input id="fitFile" type="file" accept="image/jpeg,image/png,image/webp" disabled>
+</section>
+<section class="assist-panel" aria-labelledby="fit-item-title">
+<h2 id="fit-item-title">3. 상품 선택과 즉시 교체</h2>
+<p>시험용 참고 상품입니다. 판매 승인 상품이 아니며, 다른 상품을 누르면 얼굴은 유지한 채 바로 바뀝니다.</p>
+<div class="tryon-groups" id="fitGroups" role="group" aria-label="상품군"></div>
+<div class="tryon-items" id="fitItems" role="group" aria-label="시험 상품"></div>
+</section>
+<section class="assist-panel" aria-labelledby="fit-result-title">
+<h2 id="fit-result-title">4. 얼굴 합성과 가상 착용</h2>
+<div class="tryon-stage">
+<figure><figcaption>선택한 체형</figcaption><div id="fitBodyPreview"></div></figure>
+<figure><figcaption>얼굴 위치 조정</figcaption><div class="tryon-crop" id="fitCrop"><p>사진을 올리면 얼굴 위치를 맞출 수 있습니다.</p></div></figure>
+<figure><figcaption>가상 착용 결과</figcaption><canvas id="fitCanvas" width="320" height="520" aria-label="가상 착용 결과"></canvas></figure>
+</div>
+<div class="assist-actions"><button class="sm-btn primary" id="fitRun" type="button" disabled>얼굴 합성</button><button class="sm-btn" id="fitClear" type="button" disabled>사진 지우기</button></div>
+<p id="fitStatus" role="status">체형과 상품을 고른 뒤 사진을 등록하세요.</p>
+</section>
+</main>
+<footer class="vip-footer"><div class="sm-shell"><p>VIP 명품관 · PRODUCT_IMPLEMENT_HOLD · 실거래·정산 미연결</p><a href="/">명품관 홈</a></div></footer>
+</body>
+</html>

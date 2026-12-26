@@ -26,6 +26,7 @@ inbox/eternian-review/*.json
 inbox/operator-decision/*.json
 reports/**/*.json
 logs/*.log
+state/commerce-index/
 state/orchestrator-state.json
 state/orchestrator.run.lock
 quarantine/*.json

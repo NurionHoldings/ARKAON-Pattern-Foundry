@@ -107,6 +107,6 @@ console.log('program workflows passed');
 '''
     harness = harness.replace('CONFIG;', json.dumps(config) + ';').replace('CODE,', json.dumps(code) + ',')
     path = tmp_path / 'program-check.cjs'
-    path.write_text(harness)
+    path.write_text(harness, encoding="utf-8")
     result = subprocess.run(['node', str(path)], capture_output=True, text=True, check=True)
     assert 'program workflows passed' in result.stdout

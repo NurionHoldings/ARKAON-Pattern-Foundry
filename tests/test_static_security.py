@@ -16,7 +16,7 @@ def test_public_bundle_excludes_runtime_and_hashes_each_script() -> None:
     module = runpy.run_path(str(ROOT / 'scripts' / 'build_static.py'))
     module['build'](ROOT / 'dist')
     bundle = ROOT / 'dist'
-    headers = (bundle / '_headers').read_text()
+    headers = (bundle / '_headers').read_text(encoding="utf-8")
     for private in ('src', 'inbox', 'state', 'approvals', 'evidence', '.git', 'pyproject.toml'):
         assert not (bundle / private).exists()
     assert sorted(p.name for p in (bundle / 'config').iterdir()) == [
@@ -27,7 +27,7 @@ def test_public_bundle_excludes_runtime_and_hashes_each_script() -> None:
     assert "frame-ancestors 'none'" in headers
     for page in bundle.rglob('*.html'):
         parser = module['ScriptHashes']()
-        parser.feed(page.read_text())
+        parser.feed(page.read_text(encoding="utf-8"))
         for script_hash in parser.hashes:
             assert script_hash in headers
     parser = module['ScriptHashes']()

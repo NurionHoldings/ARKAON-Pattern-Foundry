@@ -1,0 +1,15 @@
+{
+  "schema_version": "apf.logo-gradient.v1",
+  "automatic_change_allowed": true,
+  "max_passes": 3,
+  "light_min": 145,
+  "saturation_max": 0.34,
+  "min_pixels": 24,
+  "sweep_seconds": 3.8,
+  "sequence_step_seconds": 0.45,
+  "blend_mode": "normal",
+  "modes": ["sequence", "together"],
+  "default_palette": ["#ff3b30", "#ff9f0a", "#ffd60a", "#34c759", "#32ade6", "#5e5ce6", "#ff2d55", "#ff3b30"],
+  "edge_ornaments": "omit",
+  "rule": "밝은 저채도 픽셀만 마스크에 넣는다. 같은 줄은 왼쪽부터, 다음 줄은 아래로 간다. 바깥에 붙은 넓은 장식은 원본에 남긴다."
+}

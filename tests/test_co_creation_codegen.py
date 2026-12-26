@@ -162,7 +162,7 @@ from apf.entry_effect_presets import PRESETS
 def test_codegen_effect_pages_with_configuration(tmp_path, effect_id):
     proposal_id = _seed_proposal_and_scaffold(tmp_path)
     scaffold_path = next((tmp_path / 'state/co-creation/scaffolds').glob('*.json'))
-    scaffold = json.loads(scaffold_path.read_text())
+    scaffold = json.loads(scaffold_path.read_text(encoding="utf-8"))
     scaffold['sections'][0]['pattern_token'] = 'entry-effect:' + effect_id
     scaffold['sections'][0]['entry_effect'] = {
         'title': '더 아리랑 스토어', 'subtitle': 'THE ARIRANG STORE',
@@ -171,7 +171,7 @@ def test_codegen_effect_pages_with_configuration(tmp_path, effect_id):
     scaffold_path.write_text(json.dumps(scaffold))
     manifest = CoCreationCodegenEngine(foundry_root=tmp_path).run_codegen(
         proposal_id=proposal_id, operator_approval_digest=APPROVAL, now=NOW)
-    page = (tmp_path / manifest.output_root / 'sections/hero.html').read_text()
+    page = (tmp_path / manifest.output_root / 'sections/hero.html').read_text(encoding="utf-8")
     assert f'data-effect="{effect_id}"' in page
     assert '--apf-accent:#ffaabb' in page
     assert '--apf-duration:2s' in page
@@ -180,7 +180,7 @@ def test_codegen_effect_pages_with_configuration(tmp_path, effect_id):
 def test_codegen_rejects_unknown_effect_before_writing_files(tmp_path):
     proposal_id = _seed_proposal_and_scaffold(tmp_path)
     scaffold_path = next((tmp_path / 'state/co-creation/scaffolds').glob('*.json'))
-    scaffold = json.loads(scaffold_path.read_text())
+    scaffold = json.loads(scaffold_path.read_text(encoding="utf-8"))
     scaffold['sections'][0]['pattern_token'] = 'entry-effect:missing'
     scaffold_path.write_text(json.dumps(scaffold))
     with pytest.raises(CoCreationCodegenRejected, match='Unknown entry effect'):
@@ -192,7 +192,7 @@ def test_codegen_rejects_unknown_effect_before_writing_files(tmp_path):
 def test_codegen_applies_text_effects_and_font_selection(tmp_path):
     proposal_id = _seed_proposal_and_scaffold(tmp_path)
     path = next((tmp_path/'state/co-creation/scaffolds').glob('*.json'))
-    scaffold = json.loads(path.read_text())
+    scaffold = json.loads(path.read_text(encoding="utf-8"))
     scaffold['sections'][0]['pattern_token'] = 'entry-effect:arkaon-cinematic-gate'
     scaffold['sections'][0]['entry_effect'] = {
         'font':'serif', 'font_family':'Pretendard',
@@ -201,6 +201,6 @@ def test_codegen_applies_text_effects_and_font_selection(tmp_path):
     path.write_text(json.dumps(scaffold))
     manifest = CoCreationCodegenEngine(foundry_root=tmp_path).run_codegen(
         proposal_id=proposal_id, operator_approval_digest=APPROVAL, now=NOW)
-    page = (tmp_path/manifest.output_root/'sections/hero.html').read_text()
+    page = (tmp_path/manifest.output_root/'sections/hero.html').read_text(encoding="utf-8")
     assert 'Pretendard' in page and 'data-glow="shine"' in page
     assert 'apf-custom-title' in page

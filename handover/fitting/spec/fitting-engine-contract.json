@@ -1,0 +1,25 @@
+{
+  "version": "VIP-FITTING-1",
+  "handoverTo": "arkaon",
+  "activeEngine": "canvas-2d-v1",
+  "advancedEngine": "generative-vton-v1",
+  "advancedReady": false,
+  "generationReported": false,
+  "photoLeavesDevice": false,
+  "serverStoresPhoto": false,
+  "sizeJudgement": false,
+  "educationLedgerChanged": false,
+  "productImplementHold": true,
+  "education": "HOLD",
+  "localGpu": {
+    "name": "NVIDIA GeForce RTX 2080 SUPER",
+    "memoryMiB": 8192,
+    "architectureNote": "Turing; FASHN bf16 path is Ampere+"
+  },
+  "weightsPresent": false,
+  "blockers": [
+    "하위 모델 상업용 사용권 미확인",
+    "생성 가중치 미준비",
+    "로컬 GPU 정밀도·VRAM 재검증 필요"
+  ]
+}
